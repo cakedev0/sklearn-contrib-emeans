@@ -13,8 +13,7 @@ different sizes, where two things matter for the inertia:
 - the initial centers: `init="k-means||"` spreads them out, which leaves less
   to fix.
 
-This example shows both on 2-D blobs of very different sizes, with the
-experimental `revival="greedy"` as a third option.
+This example shows both on 2-D blobs of very different sizes.
 
 .. image:: /_static/emeans_init_revival.gif
    :alt: Animation of the four fits of this example, step by step: the centers
@@ -66,8 +65,7 @@ reference_inertia = KMeans(n_clusters, init=blob_means, n_init=1).fit(X).inertia
 # - no revival, from `init="k-means||"`, which spreads out the initial centers;
 # - the default: `init="random"` and `revival="cost-based"`, which moves the
 #   clusters that are cheap to remove to split the longest ones;
-# - `init="k-means||"` with `revival="greedy"`, which moves a center from one
-#   cluster to another when this is estimated to lower the inertia.
+# - `init="k-means||"` with the default revival.
 
 from sklearn_emeans import EMeans
 
@@ -76,7 +74,7 @@ variants = {
     "No revival": dict(revival=0),
     "k-means||, no revival": dict(init="k-means||", revival=0),
     "Default": dict(),
-    "k-means||, greedy": dict(init="k-means||", revival="greedy"),
+    'init="k-means||"': dict(init="k-means||"),
 }
 estimators = {
     name: EMeans(n_clusters, n_epochs=n_epochs, random_state=9, **params).fit(X)
@@ -96,7 +94,7 @@ colors = {
     "No revival": "#D55E00",
     "k-means||, no revival": "#0072B2",
     "Default": "#009E73",
-    "k-means||, greedy": "#CC79A7",
+    'init="k-means||"': "#CC79A7",
 }
 blob_radii = np.array([3 * X[y == i].std(axis=0).mean() for i in range(n_clusters)])
 
@@ -143,10 +141,10 @@ plt.show()
 # removal cost: the clusters of the small blobs are cheap, but they stay. The
 # few blobs left without a center are among the smallest ones.
 #
-# `revival="greedy"` estimates the cost of removing each cluster and the gain
-# of splitting each cluster on a sample of the data, and moves centers while
-# this lowers the inertia. From the k-means|| initialization, each blob ends
-# with one center here.
+# With both, the fit ends at the same inertia. The k-means|| centers are
+# already close to the reference: the first revivals, which run on rough
+# estimates of the costs and gains, raise the inertia before it comes back
+# down.
 #
 # In the animation at the top, the inertia jumps up after some revivals: the
 # two halves of a split start close to each other, and the rows of the removed
@@ -226,14 +224,11 @@ for name in variants:
 # On this data, the default ends within 4% of the reference, below
 # :class:`~sklearn.cluster.KMeans` with 10 k-means++ initializations (6% above
 # on average), where the fits without revival end 2 to 4 times above from
-# random initial centers and 5 to 22% above from k-means||. With
-# `init="k-means||"` and `revival="greedy"`, all the fits end within 1.5% of the
-# reference.
+# random initial centers and 5 to 22% above from k-means||.
 #
-# Both options make the fit longer: `init="k-means||"` costs about as much as 2
-# to 3 epochs, and `revival="greedy"` runs its estimates on a sample of the
-# data.
+# With the revival, `init="k-means||"` changes little at the end of the fit:
+# these fits also end within 4% of the reference. It costs about as much as 2
+# to 3 epochs, so here the default initialization is the better choice.
 #
-# `revival="cost-based"` and `revival="greedy"` are experimental. See the
-# documentation of `revival` in :class:`~sklearn_emeans.EMeans` for the other
-# options.
+# `revival="cost-based"` is experimental. See the documentation of `revival`
+# in :class:`~sklearn_emeans.EMeans` for the other options.

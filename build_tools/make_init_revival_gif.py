@@ -1,4 +1,4 @@
-"""Animated GIF of EMeans on 2-D blobs, with several inits and revivals.
+"""Animated GIF of EMeans on 2-D blobs, with and without k-means|| and revival.
 
 It shows the fits of `examples/plot_init_and_revival.py` step by step, and
 writes `doc/_static/emeans_init_revival.gif`. Run it from the root of the
@@ -59,11 +59,11 @@ VARIANTS = [
         ["Random samples as initial centers.", "Cost-based revival."],
     ),
     (
-        "k-means||, greedy",
-        "k-means||, greedy",
-        dict(init="k-means||", revival="greedy"),
+        'init="k-means||"',
+        "k-means||, revival",
+        dict(init="k-means||"),
         "#CC79A7",
-        ["k-means|| initial centers,", "and greedy revival."],
+        ["Initial centers spread out.", "Cost-based revival."],
     ),
 ]
 
@@ -315,7 +315,7 @@ for run in runs:
         [],
         color=run["color"],
         linewidth=2,
-        zorder=3 if run["short_name"] in ("Default", "k-means||, greedy") else 4,
+        zorder=3 if run["short_name"] in ("Default", "k-means||, revival") else 4,
         solid_capstyle="round",
     )
     (dot,) = curve_ax.plot(
@@ -335,8 +335,7 @@ for run in runs:
 fig.text(
     0.035,
     0.03,
-    'init="k-means||" costs about 2 to 3 more passes over the data, and '
-    'revival="greedy" makes the fit longer.  '
+    'init="k-means||" costs about 2 to 3 more passes over the data.  '
     f"EMeans(n_clusters=64, n_epochs={N_EPOCHS}, random_state={RANDOM_STATE}).",
     fontsize=9,
     color=MUTED,

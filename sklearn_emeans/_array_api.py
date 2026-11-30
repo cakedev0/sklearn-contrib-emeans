@@ -496,6 +496,8 @@ def _nearest_center_squared_distances(xp, centers, indices):
 
     `indices` is a NumPy array, and so is the result (inf with one center).
     """
+    if len(indices) == 0:
+        return np.empty(0)
     indices_xp = index_array(xp, indices, device(centers))
     scores = _scores(
         xp,

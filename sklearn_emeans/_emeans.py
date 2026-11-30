@@ -532,6 +532,8 @@ def _nearest_center_squared_distances(centers, indices):
 
     inf with a single center.
     """
+    if len(indices) == 0:
+        return np.empty(0)
     centers = centers.astype(np.float64)
     squared_norms = np.einsum("ij,ij->i", centers, centers)
     distances = (

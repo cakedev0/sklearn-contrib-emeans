@@ -164,6 +164,54 @@ def _cluster_sums(xp, X, labels, n_clusters):
     return xp.matrix_transpose(one_hot) @ X, xp.sum(one_hot, axis=0)
 
 
+def _sums_by_label(xp, values, labels, n_clusters):
+    """Sums of the rows of `values` of each label, with the dtype of `values`.
+
+    `values` has one or two dimensions. Same scatter-add as `_cluster_sums`.
+    """
+    shape = (n_clusters, *values.shape[1:])
+    if _is_torch(xp):
+        import torch
+
+        return torch.zeros(shape, dtype=values.dtype, device=values.device).index_add_(
+            0, labels, values
+        )
+    if _is_cupy(xp):
+        import cupy
+
+        sums = cupy.zeros(shape, dtype=values.dtype)
+        cupy.add.at(sums, labels, values)
+        return sums
+    one_hot = xp.astype(
+        labels[:, None] == xp.arange(n_clusters, device=device(values))[None, :],
+        values.dtype,
+    )
+    return xp.matrix_transpose(one_hot) @ values
+
+
+def _two_largest(xp, scores):
+    """Largest score of each row, its index, and the second largest score.
+
+    `scores` may be modified. The index is the one of `_max_argmax`, so that
+    the labels are the same with and without the second largest score:
+    `torch.topk` breaks the ties in another way.
+    """
+    best, labels = _max_argmax(xp, scores)
+    if _is_torch(xp):
+        scores.scatter_(1, labels[:, None], -float("inf"))
+    elif _is_cupy(xp):
+        import cupy
+
+        scores[cupy.arange(scores.shape[0]), labels] = -cupy.inf
+    else:
+        is_best = (
+            xp.arange(scores.shape[1], device=device(scores))[None, :]
+            == labels[:, None]
+        )
+        scores = xp.where(is_best, -xp.inf, scores)
+    return best, labels, xp.max(scores, axis=1)
+
+
 def _ema_update(xp, centers, weight_ema, sums, counts, step_size):
     """EMA update of the centers from the sums and numbers of their batch rows.
 
@@ -254,6 +302,66 @@ def _assign(xp, X, centers):
     return labels[0] if len(labels) == 1 else xp.concat(labels)
 
 
+def _assign_with_gaps(xp, X, centers):
+    """Label of the nearest center of each row, and its gap.
+
+    The gap is how much further the second nearest center is, in squared
+    distance. It is 0 where it is not finite.
+    """
+    half_squared_norms = _half_squared_norms(xp, centers)
+    labels, gaps = [], []
+    for chunk in _chunks(X.shape[0], centers.shape[0]):
+        best, chunk_labels, second = _two_largest(
+            xp, _scores(xp, X[chunk, :], centers, half_squared_norms)
+        )
+        chunk_gaps = 2 * (best - second)
+        labels.append(chunk_labels)
+        gaps.append(xp.where(xp.isfinite(chunk_gaps), chunk_gaps, 0.0))
+    if len(labels) == 1:
+        return labels[0], gaps[0]
+    return xp.concat(labels), xp.concat(gaps)
+
+
+def _removal_update(xp, removal_stats, X, labels, gaps, counts, centers, step_size):
+    """Update of the statistics of the cost-based revival from a batch.
+
+    Same as `_removal_update` and `_axis_batch` in `_kernels.pyx`, with the
+    sums over the batch rows in the dtype of X. `centers` are the centers
+    that the rows were assigned to, before their update.
+    """
+    removal_cost, axis_sums, axes = removal_stats
+    n_clusters = centers.shape[0]
+    acc_dtype = removal_cost.dtype
+    decay = 1.0 - step_size
+
+    # p = <x - c, u> for each row x, with c its center and u the axis of c.
+    center_projections = xp.sum(centers * axes, axis=1)
+    projections = xp.sum(X * xp.take(axes, labels, axis=0), axis=1) - xp.take(
+        center_projections, labels, axis=0
+    )
+    # The axis sums of the batch: sum(p (x - c)) = sum(p x) - sum(p) c.
+    row_sums = _sums_by_label(
+        xp, xp.stack((gaps, projections), axis=1), labels, n_clusters
+    )
+    axis_batch = (
+        _sums_by_label(xp, projections[:, None] * X, labels, n_clusters)
+        - row_sums[:, 1][:, None] * centers
+    )
+
+    removal_cost = decay * removal_cost + step_size * xp.astype(
+        row_sums[:, 0], acc_dtype
+    )
+    axis_sums = decay * axis_sums + step_size * xp.astype(axis_batch, acc_dtype)
+    # The axis of a center only changes when it gets rows.
+    norms = xp.sqrt(xp.sum(axis_sums * axis_sums, axis=1))
+    moved = (counts > 0) & (norms > 0)
+    safe_norms = xp.where(moved, norms, xp.ones_like(norms))
+    axes = xp.where(
+        moved[:, None], xp.astype(axis_sums / safe_norms[:, None], axes.dtype), axes
+    )
+    return removal_cost, axis_sums, axes
+
+
 def emeans_steps(
     xp,
     X,
@@ -267,6 +375,7 @@ def emeans_steps(
     first_step,
     revival_period,
     revive,
+    removal_stats=None,
 ):
     """Consecutive e-means steps on the batches of `rows`.
 
@@ -303,11 +412,20 @@ def emeans_steps(
 
     revive : callable
         Takes `(centers, weight_ema)` and returns them with the dead clusters
-        revived.
+        revived. With `removal_stats`, takes `(centers, weight_ema,
+        removal_stats, epoch_sums, epoch_counts)` and returns them.
+
+    removal_stats : tuple of arrays, default=None
+        The statistics of the cost-based revival, which each step then
+        updates: the removal costs of shape (n_clusters,) and the axis sums
+        of shape (n_clusters, n_features), in the accumulator dtype, and the
+        axes of shape (n_clusters, n_features), in the dtype of X. It needs at
+        least 2 centers.
 
     Returns
     -------
-    centers, weight_ema, epoch_sums, epoch_counts : the updated arrays
+    centers, weight_ema, epoch_sums, epoch_counts, removal_stats : the \
+            updated arrays
         The inputs may have been modified inplace or not.
     """
     n_clusters = centers.shape[0]
@@ -317,8 +435,15 @@ def emeans_steps(
         # The standard doesn't allow slices that stop out of bounds.
         batch = rows[s * batch_size : min((s + 1) * batch_size, n_rows)]
         X_batch = xp.take(X, batch, axis=0)
-        labels = _assign(xp, X_batch, centers)
+        if removal_stats is None:
+            labels = _assign(xp, X_batch, centers)
+        else:
+            labels, gaps = _assign_with_gaps(xp, X_batch, centers)
         sums, counts = _cluster_sums(xp, X_batch, labels, n_clusters)
+        if removal_stats is not None:
+            removal_stats = _removal_update(
+                xp, removal_stats, X_batch, labels, gaps, counts, centers, step_size
+            )
         if epoch_sums is not None:
             epoch_sums = epoch_sums + xp.astype(sums, acc_dtype)
             epoch_counts = epoch_counts + xp.astype(counts, acc_dtype)
@@ -327,8 +452,13 @@ def emeans_steps(
         )
 
         if revival_period > 0 and (first_step + s + 1) % revival_period == 0:
-            centers, weight_ema = revive(centers, weight_ema)
-    return centers, weight_ema, epoch_sums, epoch_counts
+            if removal_stats is None:
+                centers, weight_ema = revive(centers, weight_ema)
+            else:
+                centers, weight_ema, removal_stats, epoch_sums, epoch_counts = revive(
+                    centers, weight_ema, removal_stats, epoch_sums, epoch_counts
+                )
+    return centers, weight_ema, epoch_sums, epoch_counts, removal_stats
 
 
 def revive_dead_clusters(xp, centers, weight_ema, random_state, threshold):
@@ -359,6 +489,87 @@ def revive_dead_clusters(xp, centers, weight_ema, random_state, threshold):
     weight_ema = _set_rows(xp, weight_ema, donor_indices, donor_weights)
     weight_ema = _set_rows(xp, weight_ema, dead_indices, donor_weights)
     return centers, weight_ema
+
+
+def revive_cheap_clusters(
+    xp, centers, weight_ema, removal_stats, epoch_sums, epoch_counts
+):
+    """Move the clusters that are cheap to remove to split the longest ones.
+
+    Same as `_emeans._revive_cheap_clusters`, which this function runs on the
+    host: only the removal costs, the EMA weights, the norms of the axis sums
+    and the statistics of the clusters to split are copied there.
+    """
+    from sklearn_emeans._emeans import _cost_based_revival_indices, _split_donors
+
+    removal_cost, axis_sums, axes = removal_stats
+    indices = _cost_based_revival_indices(
+        *(
+            to_numpy(xp, array).astype(np.float64)
+            for array in (
+                removal_cost,
+                weight_ema,
+                xp.sqrt(xp.sum(axis_sums * axis_sums, axis=1)),
+            )
+        )
+    )
+    if indices is None:
+        return centers, weight_ema, removal_stats, epoch_sums, epoch_counts
+    n_revived = len(indices[0])
+    target = device(centers)
+    cheap_indices, donor_indices = (
+        index_array(xp, indices_, target) for indices_ in indices
+    )
+
+    # On the host, the donors come first, then the cheap clusters: their
+    # statistics are overwritten by the ones of their donor.
+    arrays = [centers, weight_ema, removal_cost, axis_sums, axes]
+    host_dtypes = [dtype_name(xp, centers), "float64", "float64", "float64", None]
+    host_dtypes[-1] = host_dtypes[0]
+    host = [
+        np.concatenate(
+            [to_numpy(xp, xp.take(array, donor_indices, axis=0)).astype(dtype)] * 2
+        )
+        for array, dtype in zip(arrays, host_dtypes)
+    ]
+    _split_donors(*host, np.arange(n_revived, 2 * n_revived), np.arange(n_revived))
+    for i, (array, rows) in enumerate(zip(arrays, host)):
+        dtype = dtype_name(xp, array)
+        for indices_, rows_ in (
+            (donor_indices, rows[:n_revived]),
+            (cheap_indices, rows[n_revived:]),
+        ):
+            array = _set_rows(xp, array, indices_, from_numpy(xp, rows_, dtype, target))
+        arrays[i] = array
+    centers, weight_ema, removal_cost, axis_sums, axes = arrays
+
+    if epoch_sums is not None:
+        # The two halves forget the rows of the epoch that they got before
+        # the split.
+        both = xp.concat((cheap_indices, donor_indices))
+        epoch_sums = _set_rows(
+            xp,
+            epoch_sums,
+            both,
+            xp.zeros(
+                (2 * n_revived, epoch_sums.shape[1]),
+                dtype=epoch_sums.dtype,
+                device=target,
+            ),
+        )
+        epoch_counts = _set_rows(
+            xp,
+            epoch_counts,
+            both,
+            xp.zeros(2 * n_revived, dtype=epoch_counts.dtype, device=target),
+        )
+    return (
+        centers,
+        weight_ema,
+        (removal_cost, axis_sums, axes),
+        epoch_sums,
+        epoch_counts,
+    )
 
 
 def revive_greedy(xp, greedy, centers, weight_ema):

@@ -33,48 +33,33 @@ physical cores, or `OMP_NUM_THREADS` if it is set.
 
 ## API
 
-`EMeans(n_clusters=8, *, init="random", n_epochs=5, revival=0.1, assignment="exact", random_state=None)`
+`EMeans(n_clusters=8, *, init="random", n_epochs=5, revival="cost-based", assignment="exact", random_state=None)`
 
-- `n_epochs` can be fractional: the fractional pass comes before the last
-  epoch, which is always a full pass.
-- `init` is `"random"`, `"k-means||"`, `"k-means++"`, an array of initial
-  centers or a callable. `"k-means||"` is scalable k-means++ (Bahmani et al.,
-  [arXiv:1203.6402](https://arxiv.org/abs/1203.6402)): a few parallel
-  sampling rounds over the data, then a weighted k-means++ on the sampled
-  candidates. `"k-means++"` (greedy k-means++, copied from scikit-learn main)
-  is mostly for experimenting: `"k-means||"` gives a similar inertia much
-  faster.
-- `revival` sets how clusters are revived during the fit. With a float, a
-  cluster whose weight is below `revival` times the mean weight of the
-  clusters is replaced by half of a heavier one. The default 0.1 (the value of
-  the reference implementation) is good to get clusters of homogeneous sizes, but it removes the
-  clusters with less than about a tenth of the mean cluster size: when the
-  data really has small clusters (e.g. outliers in heavy-tailed data), it may
-  not reach the best clustering, and a lower value, 0 (no revival) or
-  `"greedy"` do better. `"greedy"` replaces a cluster by half of another one
-  only when this is estimated to lower the inertia, for a longer fit.
-  `"cost-based"` is the revival of
-  [faiss#5915](https://github.com/facebookresearch/faiss/pull/5915): it
-  replaces the clusters that are cheap to remove (their samples have another
-  center almost as close) by halves of the longest clusters, split along
-  their longest direction. It is only supported for NumPy arrays and sparse
-  matrices. Both are experimental: their
-  algorithms may change from one version to the next, and their results with
-  them.
-- `assignment="two-level"` is experimental: its algorithm may change from one
-  version to the next if improvements are found, and its results with it. It
-  makes the fit much faster with many clusters, for an inertia that is
-  typically 0.05% to 0.15% higher. The centers are grouped in
-  `sqrt(n_clusters)` cells that follow them during the fit, and a sample is
-  only compared to the centers of its nearest cells: an epoch costs about
-  `O(n_samples * sqrt(n_clusters))` instead of `O(n_samples * n_clusters)`.
-  It is for dense NumPy inputs, and it is the same as `"exact"` below 1024
-  clusters. `labels_` and `inertia_` then come from the two-level assignment
-  too (`predict` and `score` stay exact).
+- `n_epochs`: number of passes over the data. It can be fractional.
+- `init`: `"random"` samples, `"k-means||"` (scalable k-means++: it spreads
+  out the initial centers, for the cost of 2 to 3 epochs), `"k-means++"`, an
+  array of initial centers or a callable.
+- `revival`: how clusters are revived during the fit.
+  - `"cost-based"` moves the clusters that are cheap to remove (their samples
+    have another center almost as close) to split the longest clusters.
+  - A float is the rule of the paper: the clusters whose weight is below this
+    fraction of the mean one are replaced by half of a heavier one. 0 turns
+    the revival off.
+  - `"greedy"` moves a cluster when this is estimated to lower the inertia,
+    for a longer fit.
+- `assignment="two-level"` makes the fit much faster with 1024 clusters or
+  more, for an inertia that is typically 0.05% to 0.15% higher. It is for
+  dense NumPy inputs.
 - `fit`, `predict`, `fit_predict`, `transform`, `fit_transform` and `score`
   work as for `sklearn.cluster.KMeans`.
 - Fitted attributes: `cluster_centers_`, `labels_`, `inertia_` and
   `batch_size_`.
+
+`revival="cost-based"`, `revival="greedy"` and `assignment="two-level"` are
+experimental: their algorithms may change from one version to the next, and
+their results with them. The
+[documentation](https://cakedev0.github.io/sklearn-contrib-emeans/) has the
+details of each parameter.
 
 `labels_` and `inertia_` come from an extra assignment pass on the final
 centers, so that `fit(X).labels_` is the same as `predict(X)` (but for a few
@@ -130,7 +115,8 @@ The algorithm is described in:
 The reference implementation is in
 [faiss/contrib/e_means](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means).
 From the same initial centers and random numbers, `EMeans` gives the same
-centers as its `NumpyEmeans`, up to float32 rounding.
+centers as its `NumpyEmeans`, up to float32 rounding, but for four
+differences in the cost-based revival (see the documentation of `revival`).
 
 Each step assigns a mini-batch to the nearest centers with a chunked GEMM,
 then updates the centers in parallel over centers, so the result doesn't

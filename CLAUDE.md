@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 implementation is `faiss/contrib/e_means`: from the same initial centers and
 random numbers, `EMeans` must give the same centers as its `NumpyEmeans`, up to
 float32 rounding. The only exceptions are the differences listed below for
-`revival="cost-based"`.
+`revival="cost-based"`, the default.
 
 ## Commands
 
@@ -82,21 +82,26 @@ is not in the reference implementation. The pieces of work of each phase must
 not depend on the number of threads, since the rounding of a GEMM depends on
 its shape. The pure NumPy reference is in `tests/test_two_level.py`.
 
-`revival="cost-based"` (NumPy arrays and CSR matrices) is the removal-cost
-revival of faiss#5915. The exact and two-level kernels take three more arrays
+`revival="cost-based"`, the default, is the removal-cost revival of
+faiss#5915. The exact and two-level kernels take three more arrays
 (`removal_cost`, `axis_sums`, `axes`) and update them at each step
 (`_removal_update`), with the second nearest center of each row. With the
 two-level assignment, it is the second nearest of the centers of the probed
 cells, or the coarse center of the second nearest cell for a row that probes
-a single center (`_search`). The revival itself is `_revive_cheap_clusters`
-in `_emeans.py`. It follows `NumpyEmeans` with `capture_assignments=False`
+a single center (`_search`). `_array_api.py` has the same update, with the
+sums over the batch rows in the dtype of the input. The revival itself is
+`_revive_cheap_clusters` in `_emeans.py`, which `_array_api.py` runs on the
+host for the clusters to split (`_split_donors`). It follows `NumpyEmeans` with `capture_assignments=False`
 (the reassignment of the rows of the last epoch, `closing_handover`, is not
-implemented), with two differences. At a split, the axis sums of the two
+implemented), with three differences. At a split, the axis sums of the two
 halves are scaled by `_HALF_NORMAL_VARIANCE`. And there is no revival after
 the last step of the fit, where the reference has one when the number of
 steps is a multiple of 5: the two halves of a split would get no row and keep
-the positions of the split. Without these two differences it gives the same
-centers.
+the positions of the split. And a cheap cluster only moves when the split
+of its donor gains at least its removal cost (`_SPLIT_GAIN` times the norm
+of the axis sums of the donor, in `_cost_based_revival_indices`): without
+this check, the small clusters far from the others keep being removed.
+Without these three differences it gives the same centers.
 
 After the last epoch, the final centers are the means of the samples assigned
 during that epoch (`epoch_sums / epoch_counts`), not the EMA centers, and

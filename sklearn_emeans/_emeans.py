@@ -52,8 +52,8 @@ _MIN_STEP_SIZE_FACTOR = 0.1
 # Dead clusters are revived every `_REVIVAL_PERIOD` steps.
 _REVIVAL_PERIOD = 5
 
-# Default of `revival`: a cluster is dead when its EMA weight is below this
-# fraction of the mean EMA weight.
+# `revival` of the reference implementation before faiss#5915: a cluster is
+# dead when its EMA weight is below this fraction of the mean EMA weight.
 _DEAD_CLUSTER_THRESHOLD = 0.1
 
 # revival="cost-based": a cluster is cheap to remove when the EMA of its removal
@@ -64,6 +64,11 @@ _REMOVAL_COST_THRESHOLD = 0.3
 # normal one. A half of a split cluster keeps this fraction of the variance of
 # the cluster along its axis.
 _HALF_NORMAL_VARIANCE = 1 - 2 / math.pi
+
+# revival="cost-based": squared mean of a half-normal distribution, relative to
+# the variance of the normal one. Splitting a cluster along its axis lowers its
+# inertia by this fraction of its variance along the axis.
+_SPLIT_GAIN = 2 / math.pi
 
 # Relative perturbation of the two halves of a split donor center.
 _SPLIT_EPSILON = 1e-4
@@ -434,7 +439,10 @@ def _revive_cheap_clusters(
     A cluster is cheap when its removal cost is null, or below
     `_REMOVAL_COST_THRESHOLD` times the median one. The cheap clusters, the
     cheapest first, each take half of a donor: the other clusters, the one
-    with the largest norm of the axis sums first. The two halves of a donor
+    with the largest norm of the axis sums first. A cheap cluster only moves
+    when the split of its donor is estimated to lower the inertia by at least
+    its removal cost: `_SPLIT_GAIN` times the norm of the axis sums of the
+    donor. The two halves of a donor
     are at its center -/+ s u, where u is its axis and s the mean of a
     half-normal distribution that has the variance of the cluster along its
     axis, estimated as ||U|| / N. They share its weight and its statistics,
@@ -448,11 +456,37 @@ def _revive_cheap_clusters(
 
     Returns the number of revived clusters.
     """
-    indices = _cost_based_revival_indices(removal_cost, weight_ema, axis_sums)
+    indices = _cost_based_revival_indices(
+        removal_cost, weight_ema, np.linalg.norm(axis_sums, axis=1)
+    )
     if indices is None:
         return 0
     cheap_indices, donor_indices = indices
+    _split_donors(
+        centers,
+        weight_ema,
+        removal_cost,
+        axis_sums,
+        axes,
+        cheap_indices,
+        donor_indices,
+    )
+    if epoch_sums is not None:
+        for stats in (epoch_sums, epoch_counts):
+            stats[cheap_indices] = 0
+            stats[donor_indices] = 0
+    if cell_of_center is not None:
+        cell_of_center[cheap_indices] = cell_of_center[donor_indices]
+    return len(cheap_indices)
 
+
+def _split_donors(
+    centers, weight_ema, removal_cost, axis_sums, axes, cheap_indices, donor_indices
+):
+    """Give half of each donor to a cheap cluster, inplace.
+
+    See `_revive_cheap_clusters`.
+    """
     norms = np.linalg.norm(axis_sums[donor_indices], axis=1)
     with np.errstate(over="ignore", invalid="ignore"):
         spread = np.sqrt(2 * norms / (np.pi * weight_ema[donor_indices]))
@@ -477,13 +511,6 @@ def _revive_cheap_clusters(
     for stats in (weight_ema, removal_cost, axis_sums):
         stats[cheap_indices] = stats[donor_indices]
     axes[cheap_indices] = axes[donor_indices]
-    if epoch_sums is not None:
-        for stats in (epoch_sums, epoch_counts):
-            stats[cheap_indices] = 0
-            stats[donor_indices] = 0
-    if cell_of_center is not None:
-        cell_of_center[cheap_indices] = cell_of_center[donor_indices]
-    return len(cheap_indices)
 
 
 def _without_call(function, skipped):
@@ -500,22 +527,31 @@ def _without_call(function, skipped):
     return wrapper
 
 
-def _cost_based_revival_indices(removal_cost, weight_ema, axis_sums):
-    """Indices of the cheap clusters to move and of their donors, or None."""
+def _cost_based_revival_indices(removal_cost, weight_ema, axis_norms):
+    """Indices of the cheap clusters to move and of their donors, or None.
+
+    `axis_norms` are the norms of the axis sums of the clusters.
+    """
     cheap = (removal_cost <= 0) | (
         removal_cost < _REMOVAL_COST_THRESHOLD * np.median(removal_cost)
     )
     cheap_indices = np.flatnonzero(cheap)
     donor_indices = np.flatnonzero(~cheap & (weight_ema > 0))
     n_revived = min(len(cheap_indices), len(donor_indices))
-    if n_revived == 0:
-        return None
     cheap_indices = cheap_indices[
         np.argsort(removal_cost[cheap_indices], kind="stable")
-    ]
-    norms = np.linalg.norm(axis_sums[donor_indices], axis=1)
-    donor_indices = donor_indices[np.argsort(-norms, kind="stable")]
-    return cheap_indices[:n_revived], donor_indices[:n_revived]
+    ][:n_revived]
+    donor_indices = donor_indices[
+        np.argsort(-axis_norms[donor_indices], kind="stable")
+    ][:n_revived]
+    # The two halves of a donor are at -/+ s of its center along its axis,
+    # which lowers the inertia of its rows by s^2 each: `_SPLIT_GAIN` times
+    # the norm of its axis sums, in the unit of the removal costs. The costs
+    # increase and the gains decrease along the pairs.
+    worth_it = _SPLIT_GAIN * axis_norms[donor_indices] >= removal_cost[cheap_indices]
+    if not worth_it.any():
+        return None
+    return cheap_indices[worth_it], donor_indices[worth_it]
 
 
 class EMeans(
@@ -525,8 +561,8 @@ class EMeans(
 
     E-means is a mini-batch variant of K-means where each center is an
     exponential moving average (EMA) of the samples assigned to it. The EMA
-    step size decreases along a cosine schedule, and clusters that receive
-    too few samples are revived by splitting heavier ones (see `revival`). It
+    step size decreases along a cosine schedule, and clusters that are cheap
+    to remove are revived by splitting other ones (see `revival`). It
     typically gets close to the inertia of :class:`~sklearn.cluster.KMeans` in
     a few passes over the data (epochs) instead of tens of iterations.
 
@@ -573,30 +609,8 @@ class EMeans(
         `n_epochs > 1`, the fractional pass comes before the last epoch, which
         is always a full pass.
 
-    revival : float in [0, 0.5], 'greedy' or 'cost-based', default=0.1
+    revival : 'cost-based', 'greedy' or float in [0, 0.5], default='cost-based'
         How clusters are revived during the fit:
-
-        If a float, every 5 steps, a cluster is dead when its weight (an
-        exponential moving average of the number of samples it gets per
-        batch) is below `revival` times the mean weight of the clusters. Each
-        dead cluster is replaced by half of a cluster drawn with a probability
-        proportional to its weight. 0 turns the revival off. This revival is
-        always off when `n_features <= 2`.
-
-        The default 0.1 is the value of the reference implementation. It is
-        a good choice to get clusters of homogeneous sizes, but it keeps
-        removing the clusters that have less than about a tenth of the mean
-        cluster size. When the data really has small clusters (e.g. groups of
-        outliers in heavy-tailed data), the fit can then end far from the
-        best clustering, whatever the number of epochs: use a lower value, 0
-        or 'greedy'.
-
-        'greedy': a cluster is replaced by half of another one only when this
-        is estimated to lower the inertia, whatever their sizes. The cost of
-        removing a cluster and the gain of splitting one are estimated on a
-        sample of the data, during the first half of the fit. It keeps the
-        small clusters that are worth keeping and usually gives a lower
-        inertia, for a longer fit.
 
         'cost-based': every 5 steps, a cluster is replaced by half of another
         one when it is cheap to remove: its removal cost is null, or below
@@ -605,19 +619,49 @@ class EMeans(
         center instead. The steps estimate it, and they also follow the
         direction in which each cluster is the longest: the clusters that are
         split are the longest ones, and they are split along this direction.
+        A cheap cluster is only moved when the split it is moved to is
+        estimated to lower the inertia by at least its removal cost.
         A cluster split during the last epoch ends at the mean of the samples
         it got after its last split. This revival also applies when
         `n_features <= 2`. It is the default one of the reference
         implementation since `pull request 5915 of faiss
-        <https://github.com/facebookresearch/faiss/pull/5915>`_, with three
+        <https://github.com/facebookresearch/faiss/pull/5915>`_, with four
         differences: the samples of the last epoch are not reassigned, there
-        is no revival after the last step, and the two halves of a split
+        is no revival after the last step, the two halves of a split
         cluster are not as long as the cluster was, so that they are not
-        split again right away. It is only supported
-        for NumPy arrays and sparse matrices. With `assignment='two-level'`,
+        split again right away, and a cheap cluster stays in place when
+        removing it costs more than the split gains: the reference then
+        removes the small clusters that are far from the others. With
+        `assignment='two-level'`,
         the second nearest center of a sample is the one of the centers it is
         compared to. For a sample that is compared to a single center, the
         center of its second nearest cell stands for it.
+
+        If a float, every 5 steps, a cluster is dead when its weight (an
+        exponential moving average of the number of samples it gets per
+        batch) is below `revival` times the mean weight of the clusters. Each
+        dead cluster is replaced by half of a cluster drawn with a probability
+        proportional to its weight. 0 turns the revival off. This revival is
+        always off when `n_features <= 2`.
+
+        0.1 was the default before 'cost-based', in the reference
+        implementation too. It is a good choice to get clusters of
+        homogeneous sizes, but it keeps
+        removing the clusters that have less than about a tenth of the mean
+        cluster size. When the data really has small clusters (e.g. groups of
+        outliers in heavy-tailed data), the fit can then end far from the
+        best clustering, whatever the number of epochs.
+
+        'greedy': a cluster is replaced by half of another one only when this
+        is estimated to lower the inertia, whatever their sizes. The cost of
+        removing a cluster and the gain of splitting one are estimated on a
+        sample of the data, during the first half of the fit. It keeps the
+        small clusters that are worth keeping and usually gives a lower
+        inertia, for a longer fit.
+
+        .. versionchanged:: 0.6
+            The default changed from 0.1 to 'cost-based', which now also
+            supports array API inputs.
 
         .. warning::
             'greedy' and 'cost-based' are experimental: their algorithms may
@@ -720,6 +764,8 @@ class EMeans(
     k-means++ on the candidates runs on the host, and `init="k-means++"`
     copies the data to the host. `revival="greedy"` copies its sample of the
     data to the host, where it estimates the costs and the gains.
+    `revival="cost-based"` keeps its statistics on the device, in float32 on
+    the devices without float64, and splits the clusters on the host.
 
     References
     ----------
@@ -739,12 +785,12 @@ class EMeans(
     ...               [10, 2], [10, 4], [10, 0]])
     >>> emeans = EMeans(n_clusters=2, random_state=0).fit(X)
     >>> emeans.labels_
-    array([0, 0, 0, 1, 1, 1], dtype=int32)
+    array([1, 1, 1, 0, 0, 0], dtype=int32)
     >>> emeans.predict([[0, 0], [12, 3]])
-    array([0, 1], dtype=int32)
+    array([1, 0], dtype=int32)
     >>> emeans.cluster_centers_
-    array([[ 1.,  2.],
-           [10.,  2.]])
+    array([[10.,  2.],
+           [ 1.,  2.]])
     """
 
     def __init__(
@@ -753,7 +799,7 @@ class EMeans(
         *,
         init="random",
         n_epochs=5,
-        revival=_DEAD_CLUSTER_THRESHOLD,
+        revival="cost-based",
         assignment="exact",
         random_state=None,
     ):
@@ -929,11 +975,6 @@ class EMeans(
             if self.assignment == "two-level":
                 raise ValueError(
                     "assignment='two-level' is not supported for array API "
-                    "inputs with array_api_dispatch=True."
-                )
-            if self.revival == "cost-based":
-                raise ValueError(
-                    "revival='cost-based' is not supported for array API "
                     "inputs with array_api_dispatch=True."
                 )
             return self._fit_array_api(xp, X)
@@ -1185,12 +1226,34 @@ class EMeans(
 
         weight_ema = xp.full(n_clusters, _INIT_WEIGHT, dtype=acc_dtype, device=device)
         epoch_sums = epoch_counts = None
-        revive = partial(
-            _array_api.revive_dead_clusters,
-            xp,
-            random_state=random_state,
-            threshold=self.revival,
-        )
+        removal_stats = None
+        if self.revival == "cost-based" and revival_period > 0:
+            # Same statistics and same random axes as in `fit`.
+            axes = random_state.standard_normal((n_clusters, n_features))
+            axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+            removal_stats = (
+                xp.zeros(n_clusters, dtype=acc_dtype, device=device),
+                xp.zeros((n_clusters, n_features), dtype=acc_dtype, device=device),
+                _array_api.from_numpy(xp, axes, _array_api.dtype_name(xp, X), device),
+            )
+            # No revival after the last step, as in `fit`.
+            n_revive_calls = itertools.count(1)
+            last_step_call = (
+                n_steps // revival_period if n_steps % revival_period == 0 else 0
+            )
+
+            def revive(*arrays):
+                if next(n_revive_calls) == last_step_call:
+                    return arrays
+                return _array_api.revive_cheap_clusters(xp, *arrays)
+
+        else:
+            revive = partial(
+                _array_api.revive_dead_clusters,
+                xp,
+                random_state=random_state,
+                threshold=self.revival,
+            )
         greedy = self._greedy_revival(
             X,
             lambda X, indices: _array_api.to_numpy(
@@ -1230,7 +1293,13 @@ class EMeans(
                 _scheduled_step_size(initial_step_size, step + i, n_steps)
                 for i in range(n_epoch_steps)
             ]
-            centers, weight_ema, epoch_sums, epoch_counts = _array_api.emeans_steps(
+            (
+                centers,
+                weight_ema,
+                epoch_sums,
+                epoch_counts,
+                removal_stats,
+            ) = _array_api.emeans_steps(
                 xp,
                 X,
                 _array_api.index_array(xp, permutation, device),
@@ -1243,6 +1312,7 @@ class EMeans(
                 step,
                 revival_period,
                 revive,
+                removal_stats,
             )
             step += n_epoch_steps
 

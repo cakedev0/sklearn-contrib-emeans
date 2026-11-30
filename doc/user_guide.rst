@@ -33,12 +33,18 @@ an iteration of Lloyd's algorithm. Around this update:
   its initial value to a tenth of it. In
   :class:`~sklearn.cluster.MiniBatchKMeans`, each center has its own learning
   rate, the inverse of the number of samples it has seen.
-- Every 5 mini-batches, the dead clusters, whose running weight is below a
-  tenth of the mean one, are revived: each takes half of a heavier cluster,
-  which is split in two. Clusters are not revived on data with 1 or 2 features
-  (see :ref:`this example <sphx_glr_auto_examples_plot_init_and_revival.py>`).
-  The `revival` parameter sets this threshold (0 for no revival), or another
-  rule: `"greedy"` or `"cost-based"`, both experimental.
+- Every 5 mini-batches, the clusters that are cheap to remove are revived:
+  each takes half of one of the longest clusters, which is split in two along
+  its longest direction. A cluster is cheap to remove when its samples have
+  another center almost as close, and it only moves when the split is
+  estimated to lower the inertia by more than its removal cost. This is the
+  default `revival="cost-based"`.
+  With a float, the `revival` parameter selects the rule of the paper
+  instead: the clusters whose running weight is below this fraction of the
+  mean one take half of a heavier cluster (0 for no revival). `"greedy"` is a
+  third rule (see :ref:`this example
+  <sphx_glr_auto_examples_plot_init_and_revival.py>`). `"cost-based"` and
+  `"greedy"` are experimental.
 - At the end of the last epoch, each center is set to the mean of the samples
   assigned to it during that epoch.
 - `labels_` and `inertia_` are then computed with one more pass over the data,
@@ -88,11 +94,10 @@ iterations. Prefer `KMeans`:
 
 - on small datasets, which it fits in a negligible time;
 - with sample weights, which `EMeans` does not support yet;
-- when the best clustering has many small clusters. Reviving the dead clusters,
-  whose running weight is below a tenth of the mean one, pushes towards balanced
-  clusters, so `EMeans` can end above the inertia of `KMeans` on such data. Try
-  `revival=0` or the experimental `revival="greedy"` first: they often close the
-  gap;
+- when the best clustering has many small clusters, far from the others.
+  `EMeans` can end above the inertia of `KMeans` on such data. Try
+  `init="k-means||"` and the experimental `revival="greedy"` first: they
+  often close the gap;
 - when the centers must be a local minimum of the inertia, where an iteration of
   Lloyd's algorithm no longer moves them. `EMeans` stops after its budget, and
   its centers are not such a minimum. Iterations of Lloyd's algorithm from

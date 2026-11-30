@@ -12,7 +12,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 from sklearn.datasets import make_blobs
 
 from sklearn_emeans import EMeans, _array_api
-from sklearn_emeans._emeans import _revive_dead_clusters
+from sklearn_emeans._emeans import _revive_cheap_clusters, _revive_dead_clusters
 from sklearn_emeans.tests.test_emeans import _big_and_tiny_blobs, _reference_step
 
 try:
@@ -128,7 +128,7 @@ def test_fit_float64_revival_same_as_numpy(xp_name, device):
     )
 
 
-@pytest.mark.parametrize("revival", [0, 0.01, "greedy"])
+@pytest.mark.parametrize("revival", [0, 0.01, 0.1, "greedy", "cost-based"])
 def test_fit_float64_revival_param_same_as_numpy(xp_name, device, revival):
     if not _has_float64(xp_name, device):
         pytest.skip("no float64 on this device")
@@ -150,11 +150,11 @@ def test_fit_float32_greedy_revival(xp_name, device):
     params = dict(n_clusters=30, init="k-means||", random_state=0)
     X_xp = _to_device(xp_name, device, X)
     with sklearn.config_context(array_api_dispatch=True):
-        default = EMeans(**params).fit(X_xp)
+        by_weight = EMeans(revival=0.1, **params).fit(X_xp)
         greedy = EMeans(revival="greedy", **params).fit(X_xp)
     assert greedy.cluster_centers_.dtype == X_xp.dtype
     assert _array_api.device(greedy.cluster_centers_) == _array_api.device(X_xp)
-    assert greedy.inertia_ < 0.2 * default.inertia_
+    assert greedy.inertia_ < 0.2 * by_weight.inertia_
 
 
 @pytest.mark.parametrize("init", ["random", "k-means||"])
@@ -223,7 +223,7 @@ def test_steps_match_reference(xp_name, device):
         revived.append(None)
         return centers, weight_ema
 
-    new_centers, new_weight_ema, epoch_sums, epoch_counts = _array_api.emeans_steps(
+    new_centers, new_weight_ema, epoch_sums, epoch_counts, _ = _array_api.emeans_steps(
         xp,
         X_xp,
         _array_api.index_array(xp, rows, dev),
@@ -271,6 +271,126 @@ def test_revive_dead_clusters_same_as_numpy(xp_name, device):
     )
     assert_array_equal(_to_numpy(xp_name, new_centers), centers_ref)
     assert_allclose(_to_numpy(xp_name, new_weight_ema), weight_ema_ref, rtol=1e-6)
+
+
+@pytest.mark.parametrize("n_samples", [3000, 2990])
+def test_fit_float64_cost_based_revival_last_epoch(
+    xp_name, device, n_samples, monkeypatch
+):
+    # The clusters that are split during the last epoch forget the rows they
+    # got before, and there is no revival after the last step: 3000 samples
+    # make 375 steps, a multiple of the revival period, and 2990 make 374.
+    if not _has_float64(xp_name, device):
+        pytest.skip("no float64 on this device")
+    n_revived = []
+    revive = _array_api.revive_cheap_clusters
+
+    def counting_revive(xp, centers, weight_ema, stats, epoch_sums, epoch_counts):
+        # The centers may be modified inplace.
+        before = _to_numpy(xp_name, centers).copy()
+        result = revive(xp, centers, weight_ema, stats, epoch_sums, epoch_counts)
+        revived = not np.array_equal(_to_numpy(xp_name, result[0]), before)
+        n_revived.append((epoch_sums is not None, revived))
+        return result
+
+    monkeypatch.setattr(_array_api, "revive_cheap_clusters", counting_revive)
+    X = _blobs(np.float64, n_samples=n_samples)
+    init = np.repeat(X[:5], 4, axis=0)
+    params = dict(n_clusters=20, init=init, n_epochs=1, random_state=0)
+    expected = EMeans(**params).fit(X)
+    assert expected.batch_size_ == 8
+    with sklearn.config_context(array_api_dispatch=True):
+        emeans = EMeans(**params).fit(_to_device(xp_name, device, X))
+    # A revival every 5 steps but after the step 375, all in the last epoch.
+    assert len(n_revived) == 74
+    assert all(is_last_epoch for is_last_epoch, _ in n_revived)
+    assert any(revived for _, revived in n_revived)
+    assert_allclose(
+        _to_numpy(xp_name, emeans.cluster_centers_),
+        expected.cluster_centers_,
+        rtol=1e-9,
+        atol=1e-9,
+    )
+
+
+def test_fit_float32_cost_based_revival(xp_name, device):
+    # The duplicated initial centers are cheap to remove: without revival,
+    # they stay together.
+    X = _blobs(np.float32)
+    X_xp = _to_device(xp_name, device, X)
+    init = np.repeat(X[:5], 4, axis=0)
+    params = dict(n_clusters=20, init=init, random_state=0)
+    expected = EMeans(**params).fit(X)
+    with sklearn.config_context(array_api_dispatch=True):
+        emeans = EMeans(**params).fit(X_xp)
+        no_revival = EMeans(revival=0, **params).fit(X_xp)
+    assert emeans.cluster_centers_.dtype == X_xp.dtype
+    assert emeans.inertia_ < 0.2 * no_revival.inertia_
+    assert emeans.inertia_ == pytest.approx(expected.inertia_, rel=0.02)
+
+
+def test_revive_cheap_clusters_same_as_numpy(xp_name, device):
+    xp = _xp(xp_name)
+    rng = np.random.RandomState(0)
+    n_clusters, n_features = 12, 5
+    centers = rng.normal(size=(n_clusters, n_features)).astype(np.float32)
+    weight_ema = rng.uniform(1, 2, size=n_clusters)
+    removal_cost = rng.uniform(1, 2, size=n_clusters)
+    removal_cost[[1, 4, 9]] = [0.1, 0, 0.05]
+    axis_sums = rng.normal(size=(n_clusters, n_features))
+    # A donor without axis sums: its two halves are separated anyway.
+    axis_sums[7] = 0
+    axis_sums[3] *= 100
+    axes = rng.normal(size=(n_clusters, n_features))
+    axes = (axes / np.linalg.norm(axes, axis=1, keepdims=True)).astype(np.float32)
+    epoch_sums = rng.normal(size=(n_clusters, n_features))
+    epoch_counts = rng.uniform(1, 2, size=n_clusters)
+
+    reference = [centers, weight_ema, removal_cost, axis_sums, axes]
+    reference += [epoch_sums, epoch_counts]
+    reference = [array.copy() for array in reference]
+    assert _revive_cheap_clusters(*reference) == 3
+
+    probe = _to_device(xp_name, device, centers)
+    dev = _array_api.device(probe)
+    acc_dtype = _array_api.accumulator_dtype(xp, dev)
+
+    def accumulator(array):
+        return _array_api.from_numpy(xp, array, acc_dtype, dev)
+
+    new_centers, new_weight_ema, stats, new_sums, new_counts = (
+        _array_api.revive_cheap_clusters(
+            xp,
+            probe,
+            accumulator(weight_ema),
+            (
+                accumulator(removal_cost),
+                accumulator(axis_sums),
+                _to_device(xp_name, device, axes),
+            ),
+            accumulator(epoch_sums),
+            accumulator(epoch_counts),
+        )
+    )
+    result = [new_centers, new_weight_ema, *stats, new_sums, new_counts]
+    for array, expected in zip(result, reference):
+        assert_allclose(_to_numpy(xp_name, array), expected, rtol=1e-5, atol=1e-6)
+
+    # Outside the last epoch, and without cheap cluster.
+    result = _array_api.revive_cheap_clusters(
+        xp,
+        probe,
+        accumulator(weight_ema),
+        (
+            accumulator(np.ones(n_clusters)),
+            accumulator(axis_sums),
+            _to_device(xp_name, device, axes),
+        ),
+        None,
+        None,
+    )
+    assert result[0] is probe
+    assert result[3] is None and result[4] is None
 
 
 def test_no_dead_cluster_draws_no_random_number(xp_name, device):
@@ -409,8 +529,6 @@ def test_errors(xp_name, device):
             emeans.predict(X_xp[:, :3])
         with pytest.raises(ValueError, match="not supported for array API"):
             EMeans(n_clusters=2, assignment="two-level").fit(X_xp)
-        with pytest.raises(ValueError, match="not supported for array API"):
-            EMeans(n_clusters=2, revival="cost-based").fit(X_xp)
 
 
 def test_no_dispatch_without_config(xp_name, device):

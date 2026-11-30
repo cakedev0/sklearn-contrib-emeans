@@ -389,15 +389,15 @@ def _big_and_tiny_blobs(dtype=np.float32):
 
 @pytest.mark.parametrize("revival", [0, "greedy"])
 def test_emeans_revival_keeps_small_clusters(revival):
-    # The default revival removes the clusters with less than a tenth of the
-    # mean cluster size, here the tiny blobs, which costs a lot of inertia.
+    # revival=0.1 removes the clusters with less than a tenth of the mean
+    # cluster size, here the tiny blobs, which costs a lot of inertia.
     X = _big_and_tiny_blobs()
     params = dict(n_clusters=30, init="k-means||", random_state=0)
-    default = EMeans(**params).fit(X)
+    by_weight = EMeans(revival=0.1, **params).fit(X)
     emeans = EMeans(revival=revival, **params).fit(X)
-    assert np.bincount(default.labels_).min() > 100
+    assert np.bincount(by_weight.labels_).min() > 100
     assert np.bincount(emeans.labels_).min() == 15
-    assert emeans.inertia_ < 0.2 * default.inertia_
+    assert emeans.inertia_ < 0.2 * by_weight.inertia_
 
 
 def test_emeans_revival_zero_never_revives(monkeypatch):
@@ -408,7 +408,7 @@ def test_emeans_revival_zero_never_revives(monkeypatch):
     X, _ = make_blobs(n_samples=5000, n_features=5, centers=10, random_state=0)
     EMeans(n_clusters=10, revival=0, random_state=0).fit(X)
     with pytest.raises(AssertionError, match="revival called"):
-        EMeans(n_clusters=10, random_state=0).fit(X)
+        EMeans(n_clusters=10, revival=0.1, random_state=0).fit(X)
 
 
 def _reference_removal_step(

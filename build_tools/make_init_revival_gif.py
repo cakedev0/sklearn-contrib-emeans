@@ -8,7 +8,7 @@ repository, with matplotlib and Pillow installed:
 
 To record the centers after each step, it replaces the kernel of
 `sklearn_emeans._emeans` by one that runs the steps one at a time, which gives
-the same centers on 2-D data, where the default revival is off.
+the same centers.
 """
 
 # SPDX-License-Identifier: BSD-3-Clause
@@ -23,6 +23,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
 from PIL import Image
+from sklearn.base import clone
 from sklearn.cluster import KMeans
 from sklearn.datasets import make_blobs
 from sklearn.metrics import pairwise_distances_argmin_min
@@ -41,14 +42,14 @@ VARIANTS = [
         "Default",
         dict(),
         "#D55E00",
-        ["Random samples as initial centers.", "No revival on 2-D data."],
+        ["Random samples as initial centers.", "Cost-based revival."],
     ),
     (
         'init="k-means||"',
         "k-means||",
         dict(init="k-means||"),
         "#0072B2",
-        ["Initial centers spread out.", "No revival on 2-D data."],
+        ["Initial centers spread out.", "Cost-based revival."],
     ),
     (
         'revival="greedy"',
@@ -105,10 +106,8 @@ def record_fit(estimator, X):
         revival_period,
         revive,
         n_threads,
+        **removal_stats,
     ):
-        # With a revival period, the kernel revives the clusters between its
-        # steps: running them one at a time would change the result.
-        assert revival_period == 0
         if first_step == 0:
             snapshots.append((0, centers.copy(), "init"))
         for i in range(len(step_sizes)):
@@ -122,14 +121,15 @@ def record_fit(estimator, X):
                 epoch_sums,
                 epoch_counts,
                 first_step + i,
-                0,
+                revival_period,
                 revive,
                 n_threads,
+                **removal_stats,
             )
             snapshots.append((first_step + i + 1, centers.copy(), "step"))
 
-    def recorded_greedy_call(self, centers, weight_ema):
-        n_revived = greedy_call(self, centers, weight_ema)
+    def recorded_greedy_call(self, centers, *args):
+        n_revived = greedy_call(self, centers, *args)
         if n_revived:
             snapshots.append((snapshots[-1][0], centers.copy(), "greedy"))
         return n_revived
@@ -142,6 +142,10 @@ def record_fit(estimator, X):
         emeans_module._emeans_steps = emeans_steps
         emeans_module.GreedyRevival.__call__ = greedy_call
     snapshots.append((snapshots[-1][0], estimator.cluster_centers_.copy(), "final"))
+    # One step at a time gives the same fit.
+    np.testing.assert_array_equal(
+        estimator.cluster_centers_, clone(estimator).fit(X).cluster_centers_
+    )
     return snapshots
 
 

@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 implementation is `faiss/contrib/e_means`: from the same initial centers and
 random numbers, `EMeans` must give the same centers as its `NumpyEmeans`, up to
 float32 rounding. The only exceptions are the differences listed below for
-`revival="cost-based"`.
+`revival="cost-based"`, the default.
 
 ## Commands
 
@@ -79,14 +79,16 @@ cells follow the centers (`_refresh_cells`), then assigns the batch
 threads, since the rounding of a GEMM depends on its shape. The pure NumPy
 reference is in `tests/test_two_level.py`.
 
-`revival="cost-based"` (NumPy arrays and CSR matrices) is the removal-cost
-revival of faiss#5915. The exact and two-level kernels take three more arrays
+`revival="cost-based"`, the default, is the removal-cost revival of
+faiss#5915. The exact and two-level kernels take three more arrays
 (`removal_cost`, `axis_sums`, `axes`) and update them at each step
 (`_removal_update`), with the second nearest center of each row. With the
 two-level assignment, it is the second nearest of the centers of the probed
 cells, or the coarse center of the second nearest cell for a row that probes
-a single center (`_search`). The revival itself is `_revive_cheap_clusters`
-in `_emeans.py`. It follows `NumpyEmeans` with `capture_assignments=False`
+a single center (`_search`). `_array_api.py` has the same update, with the
+sums over the batch rows in the dtype of the input. The revival itself is
+`_revive_cheap_clusters` in `_emeans.py`, which `_array_api.py` runs on the
+host for the clusters to split (`_split_donors`). It follows `NumpyEmeans` with `capture_assignments=False`
 (the reassignment of the rows of the last epoch, `closing_handover`, is not
 implemented), with two differences. At a split, the axis sums of the two
 halves are scaled by `_HALF_NORMAL_VARIANCE`. And there is no revival after

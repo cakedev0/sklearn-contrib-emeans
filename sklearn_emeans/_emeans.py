@@ -799,8 +799,7 @@ class EMeans(
             if self.revival == "greedy":
                 warnings.warn(
                     "revival='greedy' was removed in version 0.6: the fit uses "
-                    "revival='cost-based' instead. 'greedy' will be an error in "
-                    "version 0.7.",
+                    "revival='cost-based' instead.",
                     FutureWarning,
                 )
         else:

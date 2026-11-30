@@ -584,6 +584,59 @@ def test_revive_cheap_clusters():
     assert_array_equal(epoch_sums[:, 0], [0, 0, 1, 0, 0])
 
 
+def test_revive_cheap_clusters_only_when_split_gains_more():
+    centers = np.arange(10, dtype=np.float32).reshape(5, 2)
+    original_centers = centers.copy()
+    weight_ema = np.ones(5)
+    # The median removal cost is 10: the clusters 3 then 1 are cheap.
+    removal_cost = np.array([10.0, 2.9, 12.0, 1.0, 40.0])
+    # Splitting a cluster gains 2 / pi times the norm of its axis sums: 1.91
+    # for the cluster 4, which is more than the cost of removing the cluster
+    # 3, and 1.27 for the cluster 0, less than the cost of the cluster 1.
+    axis_sums = np.zeros((5, 2))
+    axis_sums[4, 0] = 3.0
+    axis_sums[0, 0] = 2.0
+    axes = np.tile(np.array([1, 0], dtype=np.float32), (5, 1))
+
+    n_revived = _revive_cheap_clusters(
+        centers, weight_ema, removal_cost, axis_sums, axes
+    )
+
+    assert n_revived == 1
+    assert_array_equal(centers[[0, 1, 2]], original_centers[[0, 1, 2]])
+    assert centers[3, 0] > original_centers[4, 0] > centers[4, 0]
+    assert_array_equal(removal_cost, [10.0, 2.9, 12.0, 20.0, 20.0])
+
+    # No split gains enough: nothing changes.
+    axis_sums[:] = 0
+    axis_sums[2, 0] = 1.0
+    removal_cost = np.array([10.0, 2.9, 12.0, 1.0, 40.0])
+    centers_before = centers.copy()
+    assert (
+        _revive_cheap_clusters(centers, weight_ema, removal_cost, axis_sums, axes) == 0
+    )
+    assert_array_equal(centers, centers_before)
+
+
+def test_emeans_cost_based_revival_keeps_small_far_clusters():
+    # Blobs of 20 to 1000 points: the clusters of the small blobs have a low
+    # removal cost, but splitting a large blob gains less than removing them.
+    rng = np.random.RandomState(0)
+    blob_centers = np.array([(i, j) for i in range(6) for j in range(6)], dtype=float)
+    blob_sizes = np.round(np.exp(rng.uniform(np.log(20), np.log(1000), 36))).astype(int)
+    X = np.concatenate(
+        [
+            center + 0.1 * rng.standard_normal((size, 2))
+            for center, size in zip(blob_centers, blob_sizes)
+        ]
+    )
+    best_inertia = KMeans(36, init=blob_centers, n_init=1).fit(X).inertia_
+
+    for random_state in range(3):
+        emeans = EMeans(36, revival="cost-based", random_state=random_state).fit(X)
+        assert emeans.inertia_ < 1.2 * best_inertia
+
+
 def test_revive_cheap_clusters_no_cheap_or_no_donor():
     centers = np.ones((3, 2))
     axes = np.ones((3, 2))

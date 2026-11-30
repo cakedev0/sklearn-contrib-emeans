@@ -65,6 +65,11 @@ _REMOVAL_COST_THRESHOLD = 0.3
 # the cluster along its axis.
 _HALF_NORMAL_VARIANCE = 1 - 2 / math.pi
 
+# revival="cost-based": squared mean of a half-normal distribution, relative to
+# the variance of the normal one. Splitting a cluster along its axis lowers its
+# inertia by this fraction of its variance along the axis.
+_SPLIT_GAIN = 2 / math.pi
+
 # Relative perturbation of the two halves of a split donor center.
 _SPLIT_EPSILON = 1e-4
 
@@ -414,7 +419,10 @@ def _revive_cheap_clusters(
     A cluster is cheap when its removal cost is null, or below
     `_REMOVAL_COST_THRESHOLD` times the median one. The cheap clusters, the
     cheapest first, each take half of a donor: the other clusters, the one
-    with the largest norm of the axis sums first. The two halves of a donor
+    with the largest norm of the axis sums first. A cheap cluster only moves
+    when the split of its donor is estimated to lower the inertia by at least
+    its removal cost: `_SPLIT_GAIN` times the norm of the axis sums of the
+    donor. The two halves of a donor
     are at its center -/+ s u, where u is its axis and s the mean of a
     half-normal distribution that has the variance of the cluster along its
     axis, estimated as ||U|| / N. They share its weight and its statistics,
@@ -510,13 +518,20 @@ def _cost_based_revival_indices(removal_cost, weight_ema, axis_norms):
     cheap_indices = np.flatnonzero(cheap)
     donor_indices = np.flatnonzero(~cheap & (weight_ema > 0))
     n_revived = min(len(cheap_indices), len(donor_indices))
-    if n_revived == 0:
-        return None
     cheap_indices = cheap_indices[
         np.argsort(removal_cost[cheap_indices], kind="stable")
-    ]
-    donor_indices = donor_indices[np.argsort(-axis_norms[donor_indices], kind="stable")]
-    return cheap_indices[:n_revived], donor_indices[:n_revived]
+    ][:n_revived]
+    donor_indices = donor_indices[
+        np.argsort(-axis_norms[donor_indices], kind="stable")
+    ][:n_revived]
+    # The two halves of a donor are at -/+ s of its center along its axis,
+    # which lowers the inertia of its rows by s^2 each: `_SPLIT_GAIN` times
+    # the norm of its axis sums, in the unit of the removal costs. The costs
+    # increase and the gains decrease along the pairs.
+    worth_it = _SPLIT_GAIN * axis_norms[donor_indices] >= removal_cost[cheap_indices]
+    if not worth_it.any():
+        return None
+    return cheap_indices[worth_it], donor_indices[worth_it]
 
 
 class EMeans(
@@ -584,15 +599,20 @@ class EMeans(
         center instead. The steps estimate it, and they also follow the
         direction in which each cluster is the longest: the clusters that are
         split are the longest ones, and they are split along this direction.
+        A cheap cluster is only moved when the split it is moved to is
+        estimated to lower the inertia by at least its removal cost.
         A cluster split during the last epoch ends at the mean of the samples
         it got after its last split. This revival also applies when
         `n_features <= 2`. It is the default one of the reference
         implementation since `pull request 5915 of faiss
-        <https://github.com/facebookresearch/faiss/pull/5915>`_, with three
+        <https://github.com/facebookresearch/faiss/pull/5915>`_, with four
         differences: the samples of the last epoch are not reassigned, there
-        is no revival after the last step, and the two halves of a split
+        is no revival after the last step, the two halves of a split
         cluster are not as long as the cluster was, so that they are not
-        split again right away. With `assignment='two-level'`,
+        split again right away, and a cheap cluster stays in place when
+        removing it costs more than the split gains: the reference then
+        removes the small clusters that are far from the others. With
+        `assignment='two-level'`,
         the second nearest center of a sample is the one of the centers it is
         compared to. For a sample that is compared to a single center, the
         center of its second nearest cell stands for it.

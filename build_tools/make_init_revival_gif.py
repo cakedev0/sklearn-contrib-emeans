@@ -1,4 +1,4 @@
-"""Animated GIF of EMeans on 2-D blobs, with and without k-means|| and greedy revival.
+"""Animated GIF of EMeans on 2-D blobs, with several inits and revivals.
 
 It shows the fits of `examples/plot_init_and_revival.py` step by step, and
 writes `doc/_static/emeans_init_revival.gif`. Run it from the root of the
@@ -38,29 +38,29 @@ BACKGROUND, PANEL, INK, MUTED = "#fcfcfb", "#f3f3f0", "#1f1f1f", "#5f5f5f"
 # Colors that remain distinct with a color vision deficiency.
 VARIANTS = [
     (
+        "No revival",
+        "No revival",
+        dict(revival=0),
+        "#D55E00",
+        ["Random samples as initial centers.", "The centers stay in their blob."],
+    ),
+    (
+        "k-means||, no revival",
+        "k-means||",
+        dict(init="k-means||", revival=0),
+        "#0072B2",
+        ["Initial centers spread out.", "No revival."],
+    ),
+    (
         "Default",
         "Default",
         dict(),
-        "#D55E00",
+        "#009E73",
         ["Random samples as initial centers.", "Cost-based revival."],
     ),
     (
-        'init="k-means||"',
-        "k-means||",
-        dict(init="k-means||"),
-        "#0072B2",
-        ["Initial centers spread out.", "Cost-based revival."],
-    ),
-    (
-        'revival="greedy"',
-        "greedy",
-        dict(revival="greedy"),
-        "#009E73",
-        ["Random samples as initial centers.", "Moves centers to lower the inertia."],
-    ),
-    (
-        "Both",
-        "Both",
+        "k-means||, greedy",
+        "k-means||, greedy",
         dict(init="k-means||", revival="greedy"),
         "#CC79A7",
         ["k-means|| initial centers,", "and greedy revival."],
@@ -308,14 +308,14 @@ kmeans_label = curve_ax.text(
 )
 curves = []
 for run in runs:
-    # Until their first revival, the fits with greedy revival follow the same
+    # Until their first revival, the fits with a revival follow the same
     # path as the ones without: draw the latter on top.
     (line,) = curve_ax.plot(
         [],
         [],
         color=run["color"],
         linewidth=2,
-        zorder=3 if run["short_name"] in ("greedy", "Both") else 4,
+        zorder=3 if run["short_name"] in ("Default", "k-means||, greedy") else 4,
         solid_capstyle="round",
     )
     (dot,) = curve_ax.plot(

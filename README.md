@@ -49,7 +49,8 @@ physical cores, or `OMP_NUM_THREADS` if it is set.
   [faiss#5915](https://github.com/facebookresearch/faiss/pull/5915), the
   default of the reference implementation: it replaces the clusters that are
   cheap to remove (their samples have another center almost as close) by
-  halves of the longest clusters, split along their longest direction. With a
+  halves of the longest clusters, split along their longest direction, when
+  the split lowers the inertia by more than the removal cost. With a
   float, a cluster whose weight is below `revival` times the mean weight of
   the clusters is replaced by half of a heavier one. 0.1, the default before
   version 0.6, is good to get clusters of homogeneous sizes, but it removes
@@ -129,7 +130,7 @@ The algorithm is described in:
 The reference implementation is in
 [faiss/contrib/e_means](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means).
 From the same initial centers and random numbers, `EMeans` gives the same
-centers as its `NumpyEmeans`, up to float32 rounding, but for three
+centers as its `NumpyEmeans`, up to float32 rounding, but for four
 differences in the cost-based revival (see the documentation of `revival`).
 
 Each step assigns a mini-batch to the nearest centers with a chunked GEMM,

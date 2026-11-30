@@ -90,12 +90,15 @@ sums over the batch rows in the dtype of the input. The revival itself is
 `_revive_cheap_clusters` in `_emeans.py`, which `_array_api.py` runs on the
 host for the clusters to split (`_split_donors`). It follows `NumpyEmeans` with `capture_assignments=False`
 (the reassignment of the rows of the last epoch, `closing_handover`, is not
-implemented), with two differences. At a split, the axis sums of the two
+implemented), with three differences. At a split, the axis sums of the two
 halves are scaled by `_HALF_NORMAL_VARIANCE`. And there is no revival after
 the last step of the fit, where the reference has one when the number of
 steps is a multiple of 5: the two halves of a split would get no row and keep
-the positions of the split. Without these two differences it gives the same
-centers.
+the positions of the split. And a cheap cluster only moves when the split
+of its donor gains at least its removal cost (`_SPLIT_GAIN` times the norm
+of the axis sums of the donor, in `_cost_based_revival_indices`): without
+this check, the small clusters far from the others keep being removed.
+Without these three differences it gives the same centers.
 
 After the last epoch, the final centers are the means of the samples assigned
 during that epoch (`epoch_sums / epoch_counts`), not the EMA centers, and

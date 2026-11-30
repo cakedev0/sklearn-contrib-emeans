@@ -47,7 +47,9 @@ an iteration of Lloyd's algorithm. Around this update:
 The batch size and the initial step size are not parameters. They are given by
 scaling laws that the authors of e-means fitted as functions of the number of
 samples, of clusters and of epochs. The batch size grows almost linearly with
-the number of samples, and is 8 times smaller for data with up to 16 features. It is stored in `batch_size_` after a fit.
+the number of samples, and is 8 times smaller for data with up to 16 features.
+With `assignment="two-level"` it is smaller on large data (see
+:ref:`many_clusters`). It is stored in `batch_size_` after a fit.
 
 Choosing `n_epochs`
 -------------------
@@ -143,6 +145,14 @@ centers, and each center goes to the cell of its nearest cell center. A sample
 probes its nearest cell, and the cells that are at most 1.2 times as far from
 it, up to 16 cells. The pass that computes `labels_` does the same.
 
+The mini-batches are also smaller than with `"exact"` on large data: at most 4
+samples per cluster, or 100,000 samples if that is more, when the scaling law
+gives more. Part of the time of a mini-batch doesn't depend on its size and
+grows with the number of clusters, the update of the cells first: with smaller
+mini-batches the fit spends its time there, and with the larger ones of the
+scaling law the centers are updated too rarely (60 times in 5 epochs for 100M
+samples and 100,000 clusters).
+
 Fit times on the first `n_samples` of DEEP 1B (96 features), with 5 epochs, on
 one socket of a Xeon 6787P server (MKL, 86 threads, one per core):
 
@@ -162,33 +172,38 @@ one socket of a Xeon 6787P server (MKL, 86 threads, one per core):
    * - 5M
      - 50,000
      - 124 s
-     - 4.1 s
-     - +0.12%
+     - 4.3 s
+     - +0.01%
    * - 20M
      - 20,000
      - 176 s
-     - 10.6 s
-     - +0.08%
+     - 13.3 s
+     - +0.01%
    * - 100M
      - 10,000
      - 385 s
-     - 45 s
-     - +0.11%
+     - 58 s
+     - -0.06%
    * - 100M
      - 1,000,000
      - not run
-     - 291 s
+     - 294 s
      -
    * - 500M
      - 500,000
      - not run
-     - 17 min
+     - 18 min
      -
    * - 500M
      - 5,000,000
      - not run
-     - 58 min
+     - 60 min
      -
+
+The last column is the inertia of `labels_` relative to the one of `"exact"`.
+In the first row, both fits have the same mini-batches. In the next three,
+the mini-batches of `"two-level"` are 2.6 to 42 times smaller, which makes up
+for the samples that don't get their closest center.
 
 At the rate of the exact fits of this table, the last one would take more than
 a week with `"exact"`.
@@ -217,8 +232,10 @@ We have not compared the two on the same hardware. On a GPU, use o-means:
 
 What to know before using it:
 
-- The inertia is typically 0.05% to 0.15% higher than with `"exact"`, on
-  embedding datasets with 100 to 10,000 samples per cluster.
+- With mini-batches of the same size, the inertia is typically 0.05% to 0.15%
+  higher than with `"exact"`, on embedding datasets with 100 to 10,000 samples
+  per cluster. On large data, the smaller mini-batches can make up for it, as
+  in the table above.
 - `labels_` and `inertia_` come from a two-level assignment too: a fraction of
   a percent of the samples don't get their closest center, and `inertia_` is
   the inertia of these labels. `predict` and `score` stay exact, in

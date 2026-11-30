@@ -21,7 +21,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
+from matplotlib.patches import Circle, Rectangle
 from PIL import Image
 from sklearn.base import clone
 from sklearn.cluster import KMeans
@@ -86,12 +86,11 @@ def make_data():
 def record_fit(estimator, X):
     """Fit `estimator` and return the centers after each step.
 
-    Returns a list of (step, centers, kind), with kind "init", "step",
-    "greedy" (after a greedy revival) or "final".
+    Returns a list of (step, centers, kind), with kind "init", "step" or
+    "final".
     """
     snapshots = []
     emeans_steps = emeans_module._emeans_steps
-    greedy_call = emeans_module.GreedyRevival.__call__
 
     def one_step_at_a_time(
         X,
@@ -128,19 +127,11 @@ def record_fit(estimator, X):
             )
             snapshots.append((first_step + i + 1, centers.copy(), "step"))
 
-    def recorded_greedy_call(self, centers, *args):
-        n_revived = greedy_call(self, centers, *args)
-        if n_revived:
-            snapshots.append((snapshots[-1][0], centers.copy(), "greedy"))
-        return n_revived
-
     emeans_module._emeans_steps = one_step_at_a_time
-    emeans_module.GreedyRevival.__call__ = recorded_greedy_call
     try:
         estimator.fit(X)
     finally:
         emeans_module._emeans_steps = emeans_steps
-        emeans_module.GreedyRevival.__call__ = greedy_call
     snapshots.append((snapshots[-1][0], estimator.cluster_centers_.copy(), "final"))
     # One step at a time gives the same fit.
     np.testing.assert_array_equal(
@@ -358,9 +349,6 @@ def spread_labels(positions, min_gap):
     return positions
 
 
-ARROW_STEPS = 25  # Number of steps during which a greedy move stays drawn.
-
-
 def draw(frame_step, final):
     label_positions = []
     for run, panel, (line, dot, label) in zip(runs, panels, curves):
@@ -378,31 +366,6 @@ def draw(frame_step, final):
         empty = empty_blobs(centers)
         for blob, ring in enumerate(panel["rings"]):
             ring.set_visible(blob in empty)
-
-        # Arrows from the old to the new position of the centers moved by the
-        # recent greedy revivals.
-        for patch in list(panel["ax"].patches):
-            if isinstance(patch, FancyArrowPatch):
-                patch.remove()
-        for i, (step, after, kind) in enumerate(snapshots[: index + 1]):
-            age = frame_step - step
-            if kind != "greedy" or final or age > ARROW_STEPS:
-                continue
-            before = snapshots[i - 1][1]
-            for c in np.flatnonzero(np.linalg.norm(after - before, axis=1) > 0.35):
-                panel["ax"].add_patch(
-                    FancyArrowPatch(
-                        before[c],
-                        after[c],
-                        arrowstyle="-|>",
-                        mutation_scale=9,
-                        color=INK,
-                        linewidth=1,
-                        alpha=1 - 0.7 * age / ARROW_STEPS,
-                        zorder=4,
-                        shrinkB=3,
-                    )
-                )
 
         inertias = run["inertias"][: index + 1].copy()
         if final:

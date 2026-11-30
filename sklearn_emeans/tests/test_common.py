@@ -8,7 +8,7 @@ from sklearn_emeans import EMeans
         EMeans(),
         EMeans(n_clusters=2, n_epochs=2),
         EMeans(init="k-means||"),
-        EMeans(revival="greedy"),
+        EMeans(revival=0.1),
     ]
 )
 def test_sklearn_compatible_estimator(estimator, check):

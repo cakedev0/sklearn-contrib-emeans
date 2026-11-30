@@ -41,10 +41,9 @@ an iteration of Lloyd's algorithm. Around this update:
   default `revival="cost-based"`.
   With a float, the `revival` parameter selects the rule of the paper
   instead: the clusters whose running weight is below this fraction of the
-  mean one take half of a heavier cluster (0 for no revival). `"greedy"` is a
-  third rule (see :ref:`this example
-  <sphx_glr_auto_examples_plot_init_and_revival.py>`). `"cost-based"` and
-  `"greedy"` are experimental.
+  mean one take half of a heavier cluster (0 for no revival). See :ref:`this
+  example <sphx_glr_auto_examples_plot_init_and_revival.py>`. `"cost-based"`
+  is experimental.
 - At the end of the last epoch, each center is set to the mean of the samples
   assigned to it during that epoch.
 - `labels_` and `inertia_` are then computed with one more pass over the data,
@@ -96,8 +95,8 @@ iterations. Prefer `KMeans`:
 - with sample weights, which `EMeans` does not support yet;
 - when the best clustering has many small clusters, far from the others.
   `EMeans` can end above the inertia of `KMeans` on such data. Try
-  `init="k-means||"` and the experimental `revival="greedy"` first: they
-  often close the gap;
+  `init="k-means||"` first, with or without `revival=0`: it often closes
+  the gap;
 - when the centers must be a local minimum of the inertia, where an iteration of
   Lloyd's algorithm no longer moves them. `EMeans` stops after its budget, and
   its centers are not such a minimum. Iterations of Lloyd's algorithm from
@@ -249,7 +248,7 @@ What to know before using it:
   `"exact"`.
 - It only supports dense NumPy inputs: sparse and array API inputs raise an
   error.
-- `init="k-means||"`, `init="k-means++"` and `revival="greedy"` still compare
+- `init="k-means||"` and `init="k-means++"` still compare
   samples to all the centers. With many clusters they take most of the fit
   time: prefer `init="random"`.
 - The fit needs more memory than with `"exact"`: a copy of each mini-batch

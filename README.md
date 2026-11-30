@@ -45,8 +45,6 @@ physical cores, or `OMP_NUM_THREADS` if it is set.
   - A float is the rule of the paper: the clusters whose weight is below this
     fraction of the mean one are replaced by half of a heavier one. 0 turns
     the revival off.
-  - `"greedy"` moves a cluster when this is estimated to lower the inertia,
-    for a longer fit.
 - `assignment="two-level"` makes the fit much faster with 1024 clusters or
   more, for an inertia that is typically 0.05% to 0.15% higher. It is for
   dense NumPy inputs.
@@ -55,9 +53,9 @@ physical cores, or `OMP_NUM_THREADS` if it is set.
 - Fitted attributes: `cluster_centers_`, `labels_`, `inertia_` and
   `batch_size_`.
 
-`revival="cost-based"`, `revival="greedy"` and `assignment="two-level"` are
-experimental: their algorithms may change from one version to the next, and
-their results with them. The
+`revival="cost-based"` and `assignment="two-level"` are experimental: their
+algorithms may change from one version to the next, and their results with
+them. The
 [documentation](https://cakedev0.github.io/sklearn-contrib-emeans/) has the
 details of each parameter.
 

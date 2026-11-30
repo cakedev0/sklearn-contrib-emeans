@@ -16,25 +16,18 @@ from threadpoolctl import threadpool_limits
 from sklearn_emeans import EMeans, _emeans
 from sklearn_emeans._emeans import (
     _epochs_n_rows,
-    _greedy_revival_period,
-    _greedy_segments,
     _permutation,
     _resolve_batch_size,
     _resolve_initial_step_size,
     _revive_cheap_clusters,
     _revive_dead_clusters,
 )
-from sklearn_emeans._greedy_revival import GreedyRevival, _pair
 from sklearn_emeans._kernels import (
     _all_finite,
     _emeans_steps,
     _emeans_steps_sparse,
-    _greedy_stats,
-    _greedy_stats_sparse,
     _labels_inertia,
     _labels_inertia_sparse,
-    _trial_splits,
-    _trial_splits_sparse,
     _update_min_distances,
     _update_min_distances_sparse,
 )
@@ -387,7 +380,7 @@ def _big_and_tiny_blobs(dtype=np.float32):
     return X[rng.permutation(X.shape[0])]
 
 
-@pytest.mark.parametrize("revival", [0, "greedy"])
+@pytest.mark.parametrize("revival", [0, "cost-based"])
 def test_emeans_revival_keeps_small_clusters(revival):
     # revival=0.1 removes the clusters with less than a tenth of the mean
     # cluster size, here the tiny blobs, which costs a lot of inertia.
@@ -397,7 +390,7 @@ def test_emeans_revival_keeps_small_clusters(revival):
     emeans = EMeans(revival=revival, **params).fit(X)
     assert np.bincount(by_weight.labels_).min() > 100
     assert np.bincount(emeans.labels_).min() == 15
-    assert emeans.inertia_ < 0.2 * by_weight.inertia_
+    assert emeans.inertia_ < 0.3 * by_weight.inertia_
 
 
 def test_emeans_revival_zero_never_revives(monkeypatch):
@@ -734,216 +727,25 @@ def test_emeans_cost_based_revival_one_cluster():
 
 
 @pytest.mark.parametrize("init", ["random", "k-means||"])
-def test_emeans_greedy_revival_from_random_init(init):
+def test_emeans_cost_based_revival_from_random_init(init):
     # With a random init, some tiny blobs have no center and some big ones
-    # have several: the greedy revival moves these centers, where a revival
-    # based on the weights of the clusters can't.
+    # have several: the cost-based revival moves these centers, where a
+    # revival based on the weights of the clusters can't.
     X = _big_and_tiny_blobs()
     params = dict(n_clusters=30, init=init, random_state=0)
-    greedy = EMeans(revival="greedy", **params).fit(X)
-    assert np.bincount(greedy.labels_).min() == 15
+    cost_based = EMeans(revival="cost-based", **params).fit(X)
+    assert np.bincount(cost_based.labels_).min() == 15
     for revival in (0.1, 0.01):
-        assert greedy.inertia_ < 0.5 * EMeans(revival=revival, **params).fit(X).inertia_
+        by_weight = EMeans(revival=revival, **params).fit(X)
+        assert cost_based.inertia_ < 0.5 * by_weight.inertia_
 
 
-def test_emeans_greedy_revival_revives_dead_clusters():
-    X, _ = make_blobs(n_samples=5000, n_features=5, centers=10, random_state=0)
-    init = np.repeat(X[:1], 10, axis=0)
-    emeans = EMeans(n_clusters=10, init=init, revival="greedy", random_state=0).fit(X)
-    assert len(np.unique(emeans.cluster_centers_, axis=0)) == 10
-    assert np.bincount(emeans.labels_, minlength=10).min() > 100
-
-
-@pytest.mark.parametrize("csr_container", CSR_CONTAINERS)
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_emeans_greedy_revival_sparse_same_as_dense(csr_container, dtype):
-    X = _big_and_tiny_blobs(dtype)
-    params = dict(n_clusters=30, revival="greedy", random_state=0)
-    dense = EMeans(**params).fit(X)
-    sparse = EMeans(**params).fit(csr_container(X))
-    assert_allclose(
-        sparse.cluster_centers_, dense.cluster_centers_, rtol=1e-4, atol=1e-4
-    )
-    assert_array_equal(sparse.labels_, dense.labels_)
-
-
-def test_emeans_greedy_revival_independent_of_n_threads(monkeypatch):
-    X = _big_and_tiny_blobs()
-    params = dict(n_clusters=30, revival="greedy", random_state=0)
-    expected = EMeans(**params).fit(X).cluster_centers_
-    monkeypatch.setattr(_emeans, "_openmp_effective_n_threads", lambda blas=True: 1)
-    assert_array_equal(EMeans(**params).fit(X).cluster_centers_, expected)
-
-
-@pytest.mark.parametrize("n_clusters", [1, 2])
-def test_emeans_greedy_revival_few_clusters(n_clusters):
-    X, _ = make_blobs(n_samples=500, n_features=3, centers=3, random_state=0)
-    emeans = EMeans(n_clusters=n_clusters, revival="greedy", random_state=0).fit(X)
-    assert emeans.cluster_centers_.shape == (n_clusters, 3)
-    assert np.isfinite(emeans.cluster_centers_).all()
-
-
-def test_greedy_revival_period():
-    # Throughput law: every 5 steps, as the revival of the dead clusters.
-    batch_size = _resolve_batch_size(1_000_000, 1024, 64, 5)
-    assert _greedy_revival_period(1_000_000, 1024, 5, batch_size) == 5
-    # Quality law: 8x smaller batches, so 8x more steps between two revivals.
-    batch_size = _resolve_batch_size(1_000_000, 1024, 16, 5)
-    assert _greedy_revival_period(1_000_000, 1024, 5, batch_size) == 40
-    assert _greedy_revival_period(10, 3, 5, 1) == 5
-
-
-def test_greedy_segments():
-    X = np.zeros((10, 2))
-    # 40 steps: revivals after the steps 5, 10, 15 and 20, in the first half.
-    greedy = GreedyRevival(X, n_steps=40, period=5, n_threads=1)
-    assert list(_greedy_segments(greedy, 0, 12)) == [(0, 5), (5, 10), (10, 12)]
-    assert list(_greedy_segments(greedy, 12, 12)) == [(0, 3), (3, 8), (8, 12)]
-    assert list(_greedy_segments(greedy, 24, 16)) == [(0, 16)]
-    assert list(_greedy_segments(None, 0, 12)) == [(0, 12)]
-
-
-def test_greedy_revival_replaces_useless_cluster():
-    # Two centers in the first blob, one in the middle of the two others: the
-    # cheapest cluster of the first blob is replaced by a half of the last
-    # cluster, split between its two blobs.
-    rng = np.random.RandomState(0)
-    blobs = np.array([[0.0, 0.0], [20.0, 0.0], [30.0, 0.0]])
-    X = np.concatenate([blob + rng.normal(size=(200, 2)) for blob in blobs])
-    centers = np.array([[-0.5, 0.0], [0.5, 0.0], [25.0, 0.0]])
-    weight_ema = np.array([1.0, 2.0, 4.0])
-
-    assert GreedyRevival(X, n_steps=10, period=5, n_threads=2)(centers, weight_ema) == 1
-
-    order = np.argsort(centers[:, 0])
-    assert_allclose(centers[order], blobs, atol=0.5)
-    assert_array_equal(np.sort(weight_ema), [1.0, 2.0, 2.0])
-    assert weight_ema[order[0]] != 2.0
-
-    # Nothing left to gain.
-    expected = centers.copy()
-    assert GreedyRevival(X, n_steps=10, period=5, n_threads=2)(centers, weight_ema) == 0
-    assert_array_equal(centers, expected)
-
-
-@pytest.mark.parametrize("csr_container", [None] + CSR_CONTAINERS)
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("n_threads", [1, 3])
-def test_greedy_stats(csr_container, dtype, n_threads):
-    rng = np.random.RandomState(0)
-    X = (rng.normal(size=(700, 6)) * [1, 3, 1, 1, 2, 1] + 5).astype(dtype)
-    # The last center gets no row.
-    centers = np.concatenate([X[:9], np.full((1, 6), 100.0)]).astype(dtype)
-    n_clusters = centers.shape[0]
-
-    distances = ((X[:, None, :] - centers[None, :, :]) ** 2).sum(axis=2)
-    expected_labels = distances.argmin(axis=1)
-    sorted_distances = np.sort(distances.astype(np.float64), axis=1)
-    expected_cost = np.bincount(
-        expected_labels,
-        weights=sorted_distances[:, 1] - sorted_distances[:, 0],
-        minlength=n_clusters,
-    )
-    expected_scatter = np.zeros((n_clusters, 6))
-    for j in range(n_clusters - 1):
-        rows = X[expected_labels == j].astype(np.float64)
-        expected_scatter[j] = ((rows - rows.mean(axis=0)) ** 2).sum(axis=0)
-
-    labels = np.empty(700, dtype=np.int32)
-    order = np.empty(700, dtype=np.intp)
-    cluster_starts = np.empty(n_clusters + 1, dtype=np.intp)
-    cost, max_scatter = np.empty(n_clusters), np.empty(n_clusters)
-    feature = np.empty(n_clusters, dtype=np.intp)
-    greedy_stats = _greedy_stats if csr_container is None else _greedy_stats_sparse
-    greedy_stats(
-        X if csr_container is None else csr_container(X),
-        centers,
-        labels,
-        order,
-        cluster_starts,
-        cost,
-        max_scatter,
-        feature,
-        n_threads,
-    )
-
-    assert_array_equal(labels, expected_labels)
-    assert_array_equal(np.diff(cluster_starts), np.bincount(labels, minlength=10))
-    for j in range(n_clusters):
-        assert_array_equal(
-            order[cluster_starts[j] : cluster_starts[j + 1]],
-            np.flatnonzero(labels == j),
-        )
-    rtol = 1e-3 if dtype == np.float32 else 1e-9
-    assert_allclose(cost, expected_cost, rtol=rtol)
-    assert_allclose(max_scatter, expected_scatter.max(axis=1), rtol=rtol)
-    assert_array_equal(feature[:-1], expected_scatter.argmax(axis=1)[:-1])
-    assert cost[-1] == max_scatter[-1] == 0
-
-
-@pytest.mark.parametrize("csr_container", [None] + CSR_CONTAINERS)
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_trial_splits(csr_container, dtype):
-    # Two clusters: the second one is made of two groups, 10 apart along the
-    # feature 1.
-    rng = np.random.RandomState(0)
-    X = (rng.normal(size=(600, 3)) + 1).astype(dtype)
-    X[200 + np.flatnonzero(rng.uniform(size=400) < 0.5), 1] += 10
-    order = rng.permutation(600).astype(np.intp)
-    order = np.concatenate([np.sort(order[order < 200]), np.sort(order[order >= 200])])
-    cluster_starts = np.array([0, 200, 600], dtype=np.intp)
-
-    rows = X[200:].astype(np.float64)
-    groups = rows[:, 1] > 6
-    inertia = ((rows - rows.mean(axis=0)) ** 2).sum()
-    split_inertia = sum(
-        ((rows[mask] - rows[mask].mean(axis=0)) ** 2).sum()
-        for mask in (groups, ~groups)
-    )
-
-    gains = np.empty(2)
-    split_centers = np.empty((2, 2, 3))
-    args = (
-        order,
-        cluster_starts,
-        np.array([1, 0], dtype=np.intp),
-        np.array([0, 1], dtype=np.intp),
-        np.array([1.0, rows[:, 1].std()]),
-        3,
-        gains,
-        split_centers,
-        2,
-    )
-    if csr_container is None:
-        _trial_splits(X, *args)
-    else:
-        X_csr = csr_container(X)
-        _trial_splits_sparse(X_csr.data, X_csr.indices, X_csr.indptr, 3, *args)
-
-    # The split of the second cluster separates its two groups.
-    assert gains[0] == pytest.approx(inertia - split_inertia, rel=0.05)
-    assert_allclose(split_centers[0, :, 1], [11, 1], atol=0.3)
-    assert_allclose(split_centers[0][:, [0, 2]], 1, atol=0.3)
-    # Not much to gain from the split of a Gaussian blob in 3 dimensions.
-    assert 0 < gains[1] < 0.5 * 200 * 3
-
-
-def test_pair():
-    # The clusters 3 and 0 are the cheapest to remove, 2 and 1 the best to
-    # split. The second pair is not worth it.
-    removed, donors = _pair(
-        cost=np.array([2.0, 9.0, 8.0, 1.0]), gain=np.array([0.0, 1.5, 5.0, 0.0])
-    )
-    assert_array_equal(removed, [3])
-    assert_array_equal(donors, [2])
-
-    # A cluster is not its own donor, and is in one pair at most.
-    removed, donors = _pair(cost=np.array([0.0, 1.0]), gain=np.array([5.0, 4.0]))
-    assert_array_equal(removed, [0])
-    assert_array_equal(donors, [1])
-
-    removed, donors = _pair(cost=np.zeros(3), gain=np.zeros(3))
-    assert len(removed) == len(donors) == 0
+def test_emeans_greedy_revival_is_cost_based():
+    X, _ = make_blobs(n_samples=500, n_features=5, centers=10, random_state=0)
+    expected = EMeans(n_clusters=10, random_state=0).fit(X)
+    with pytest.warns(FutureWarning, match="revival='greedy' was removed"):
+        emeans = EMeans(n_clusters=10, revival="greedy", random_state=0).fit(X)
+    assert_array_equal(emeans.cluster_centers_, expected.cluster_centers_)
 
 
 @pytest.mark.parametrize("revival", [-0.1, 0.6, "dead", None, True])

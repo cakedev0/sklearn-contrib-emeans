@@ -587,15 +587,6 @@ def test_emeans_two_level_cost_based_revival(monkeypatch):
     assert_array_equal(sequential.cluster_centers_, emeans.cluster_centers_)
 
 
-def test_emeans_two_level_greedy_revival(monkeypatch):
-    X, _ = make_blobs(n_samples=5000, n_features=5, centers=40, random_state=0)
-    emeans = _fit_two_level(
-        X, monkeypatch, n_clusters=40, revival="greedy", random_state=0
-    )
-    exact = EMeans(n_clusters=40, revival="greedy", random_state=0).fit(X)
-    assert emeans.inertia_ < 1.1 * exact.inertia_
-
-
 def test_two_level_steps_propagate_revive_error():
     X, centers, weight_ema, cells, cell_of_center = _data(np.float64)
     n_calls = []

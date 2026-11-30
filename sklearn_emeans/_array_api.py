@@ -572,22 +572,6 @@ def revive_cheap_clusters(
     )
 
 
-def revive_greedy(xp, greedy, centers, weight_ema):
-    """Greedy revival of the clusters, which runs on the host.
-
-    `greedy` is a `_greedy_revival.GreedyRevival`: only the centers and the
-    EMA weights are copied to the host, where it has its sample of the data.
-    """
-    centers_host = np.array(to_numpy(xp, centers))
-    weight_ema_host = np.array(to_numpy(xp, weight_ema), dtype=np.float64)
-    if greedy(centers_host, weight_ema_host) == 0:
-        return centers, weight_ema
-    return (
-        from_numpy(xp, centers_host, dtype_name(xp, centers), device(centers)),
-        from_numpy(xp, weight_ema_host, dtype_name(xp, weight_ema), device(weight_ema)),
-    )
-
-
 def labels_inertia(xp, X, centers):
     """Labels (int32) and inertia (float) of X."""
     half_squared_norms = _half_squared_norms(xp, centers)

@@ -128,7 +128,7 @@ def test_fit_float64_revival_same_as_numpy(xp_name, device):
     )
 
 
-@pytest.mark.parametrize("revival", [0, 0.01, 0.1, "greedy", "cost-based"])
+@pytest.mark.parametrize("revival", [0, 0.01, 0.1, "cost-based"])
 def test_fit_float64_revival_param_same_as_numpy(xp_name, device, revival):
     if not _has_float64(xp_name, device):
         pytest.skip("no float64 on this device")
@@ -143,18 +143,6 @@ def test_fit_float64_revival_param_same_as_numpy(xp_name, device, revival):
         rtol=1e-9,
         atol=1e-9,
     )
-
-
-def test_fit_float32_greedy_revival(xp_name, device):
-    X = _big_and_tiny_blobs(np.float32)
-    params = dict(n_clusters=30, init="k-means||", random_state=0)
-    X_xp = _to_device(xp_name, device, X)
-    with sklearn.config_context(array_api_dispatch=True):
-        by_weight = EMeans(revival=0.1, **params).fit(X_xp)
-        greedy = EMeans(revival="greedy", **params).fit(X_xp)
-    assert greedy.cluster_centers_.dtype == X_xp.dtype
-    assert _array_api.device(greedy.cluster_centers_) == _array_api.device(X_xp)
-    assert greedy.inertia_ < 0.2 * by_weight.inertia_
 
 
 @pytest.mark.parametrize("init", ["random", "k-means||"])

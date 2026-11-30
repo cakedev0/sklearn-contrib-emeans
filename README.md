@@ -113,7 +113,7 @@ The algorithm is described in:
 The reference implementation is in
 [faiss/contrib/e_means](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means).
 From the same initial centers and random numbers, `EMeans` gives the same
-centers as its `NumpyEmeans`, up to float32 rounding, but for four
+centers as its `NumpyEmeans`, up to float32 rounding, but for five
 differences in the cost-based revival (see the documentation of `revival`).
 
 Each step assigns a mini-batch to the nearest centers with a chunked GEMM,

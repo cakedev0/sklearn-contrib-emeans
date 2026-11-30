@@ -17,10 +17,12 @@ from sklearn_emeans import EMeans, _emeans
 from sklearn_emeans._emeans import (
     _epochs_n_rows,
     _permutation,
+    _removal_cost_bounds,
     _resolve_batch_size,
     _resolve_initial_step_size,
     _revive_cheap_clusters,
     _revive_dead_clusters,
+    _unseen_rows,
 )
 from sklearn_emeans._kernels import (
     _all_finite,
@@ -390,7 +392,7 @@ def test_emeans_revival_keeps_small_clusters(revival):
     emeans = EMeans(revival=revival, **params).fit(X)
     assert np.bincount(by_weight.labels_).min() > 100
     assert np.bincount(emeans.labels_).min() == 15
-    assert emeans.inertia_ < 0.3 * by_weight.inertia_
+    assert emeans.inertia_ < 0.2 * by_weight.inertia_
 
 
 def test_emeans_revival_zero_never_revives(monkeypatch):
@@ -630,6 +632,77 @@ def test_emeans_cost_based_revival_keeps_small_far_clusters():
         assert emeans.inertia_ < 1.2 * best_inertia
 
 
+def test_unseen_rows():
+    # With a step size of 0.1, the EMAs remember 19 batches.
+    params = dict(initial_step_size=0.1, n_steps=10**6, n_epoch_steps=100)
+    assert_allclose(_unseen_rows(5, **params), [1 / 5, 1 / 5])
+    assert_allclose(_unseen_rows(50, **params), [1 / 19, 1 / 50], rtol=1e-3)
+    # After a pass over the data, a cluster without row has none.
+    assert_allclose(_unseen_rows(100, **params), [1 / 19, 0], rtol=1e-3)
+
+
+def test_removal_cost_bounds():
+    # The clusters 0 and 1 have the same gap per row, 10, and the cluster 1
+    # got its last row long ago. The cluster 2 has less than the unseen rows.
+    removal_cost = np.array([20.0, 1e-8, 0.3, 0.0, 0.0])
+    weight_ema = np.array([2.0, 1e-9, 0.1, 1e-12, 0.0])
+    bounds = _removal_cost_bounds(
+        removal_cost,
+        weight_ema,
+        unseen=np.array([3, 4]),
+        unseen_gaps=np.array([100.0, 0.0]),
+        unseen_rows=(0.25, 0.01),
+    )
+    assert_allclose(bounds, [20.0, 2.5, 0.75, 1.0, 0.0])
+
+
+def test_revive_cheap_clusters_keeps_clusters_with_rare_rows():
+    centers = np.array([[0, 0], [1, 0], [0, 1], [50, 50], [-50, 50]], dtype=np.float32)
+    original_centers = centers.copy()
+    # The clusters 3 and 4 are far from the others. The cluster 3 got a row
+    # long ago, with a gap of 5000: its EMAs are close to zero. The cluster 4
+    # got no row yet.
+    removal_cost = np.array([10.0, 12.0, 8.0, 5e-6, 0.0])
+    weight_ema = np.array([4.0, 4.0, 4.0, 1e-9, 1e-12])
+    axis_sums = np.array([[9.0, 0], [8.0, 0], [7.0, 0], [0, 0], [0, 0]])
+    axes = np.tile(np.array([1, 0], dtype=np.float32), (5, 1))
+
+    def revive(**kwargs):
+        arrays = [centers, weight_ema, removal_cost, axis_sums, axes]
+        arrays = [array.copy() for array in arrays]
+        return _revive_cheap_clusters(*arrays, **kwargs), arrays[0]
+
+    # From their statistics alone, both are cheap.
+    n_revived, new_centers = revive()
+    assert n_revived == 2
+    assert not np.array_equal(new_centers[3:], original_centers[3:])
+
+    # They could get 0.1 row per batch without their statistics showing it:
+    # removing them could cost 500, more than the other clusters.
+    n_revived, new_centers = revive(unseen_rows=(0.1, 0.1))
+    assert n_revived == 0
+    assert_array_equal(new_centers, original_centers)
+
+    # After a pass over the data, the cluster without row is dead. Its donor
+    # is the longest of the clusters with rows.
+    n_revived, new_centers = revive(unseen_rows=(0.1, 0.0))
+    assert n_revived == 1
+    assert_array_equal(new_centers[[1, 2, 3]], original_centers[[1, 2, 3]])
+    assert new_centers[4, 0] > original_centers[0, 0] > new_centers[0, 0]
+
+
+@pytest.mark.parametrize("init", ["random", "k-means||"])
+def test_emeans_cost_based_revival_keeps_tiny_far_clusters(init):
+    # A tiny blob gets a row every 10 batches: between two rows, its removal
+    # cost is close to zero.
+    X = _big_and_tiny_blobs()
+    best = EMeans(n_clusters=30, init="k-means||", revival=0, random_state=0).fit(X)
+    for random_state in range(4):
+        emeans = EMeans(n_clusters=30, init=init, random_state=random_state).fit(X)
+        assert np.bincount(emeans.labels_).min() == 15
+        assert emeans.inertia_ < 1.01 * best.inertia_
+
+
 def test_revive_cheap_clusters_no_cheap_or_no_donor():
     centers = np.ones((3, 2))
     axes = np.ones((3, 2))
@@ -704,7 +777,7 @@ def test_emeans_cost_based_revival_not_after_last_step(
     # halves would end at the positions of the split.
     calls = []
 
-    def revive(*args):
+    def revive(*args, **kwargs):
         calls.append(None)
         return 0
 

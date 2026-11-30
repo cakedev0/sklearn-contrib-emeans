@@ -273,10 +273,10 @@ def test_fit_float64_cost_based_revival_last_epoch(
     n_revived = []
     revive = _array_api.revive_cheap_clusters
 
-    def counting_revive(xp, centers, weight_ema, stats, epoch_sums, epoch_counts):
+    def counting_revive(xp, centers, weight_ema, stats, epoch_sums, *args):
         # The centers may be modified inplace.
         before = _to_numpy(xp_name, centers).copy()
-        result = revive(xp, centers, weight_ema, stats, epoch_sums, epoch_counts)
+        result = revive(xp, centers, weight_ema, stats, epoch_sums, *args)
         revived = not np.array_equal(_to_numpy(xp_name, result[0]), before)
         n_revived.append((epoch_sums is not None, revived))
         return result
@@ -334,12 +334,21 @@ def test_revive_cheap_clusters_same_as_numpy(xp_name, device):
     epoch_sums = rng.normal(size=(n_clusters, n_features))
     epoch_counts = rng.uniform(1, 2, size=n_clusters)
 
-    reference = [centers, weight_ema, removal_cost, axis_sums, axes]
-    reference += [epoch_sums, epoch_counts]
-    reference = [array.copy() for array in reference]
-    assert _revive_cheap_clusters(*reference) == 3
+    # The cluster 4, without row, is far from the others: with its unseen
+    # rows it is not cheap.
+    centers[4] += 100
+    unseen_rows = (0.01, 0.2)
 
-    probe = _to_device(xp_name, device, centers)
+    arrays = [centers, weight_ema, removal_cost, axis_sums, axes]
+    arrays += [epoch_sums, epoch_counts]
+    reference = [array.copy() for array in arrays]
+    assert _revive_cheap_clusters(*reference) == 3
+    reference_unseen = [array.copy() for array in arrays]
+    assert _revive_cheap_clusters(*reference_unseen, unseen_rows=unseen_rows) == 2
+
+    # PyTorch shares the memory of NumPy arrays on the CPU, and the revival
+    # works inplace.
+    probe = _to_device(xp_name, device, centers.copy())
     dev = _array_api.device(probe)
     acc_dtype = _array_api.accumulator_dtype(xp, dev)
 
@@ -354,7 +363,7 @@ def test_revive_cheap_clusters_same_as_numpy(xp_name, device):
             (
                 accumulator(removal_cost),
                 accumulator(axis_sums),
-                _to_device(xp_name, device, axes),
+                _to_device(xp_name, device, axes.copy()),
             ),
             accumulator(epoch_sums),
             accumulator(epoch_counts),
@@ -362,6 +371,25 @@ def test_revive_cheap_clusters_same_as_numpy(xp_name, device):
     )
     result = [new_centers, new_weight_ema, *stats, new_sums, new_counts]
     for array, expected in zip(result, reference):
+        assert_allclose(_to_numpy(xp_name, array), expected, rtol=1e-5, atol=1e-6)
+
+    new_centers, new_weight_ema, stats, new_sums, new_counts = (
+        _array_api.revive_cheap_clusters(
+            xp,
+            _to_device(xp_name, device, centers.copy()),
+            accumulator(weight_ema),
+            (
+                accumulator(removal_cost),
+                accumulator(axis_sums),
+                _to_device(xp_name, device, axes.copy()),
+            ),
+            accumulator(epoch_sums),
+            accumulator(epoch_counts),
+            unseen_rows,
+        )
+    )
+    result = [new_centers, new_weight_ema, *stats, new_sums, new_counts]
+    for array, expected in zip(result, reference_unseen):
         assert_allclose(_to_numpy(xp_name, array), expected, rtol=1e-5, atol=1e-6)
 
     # Outside the last epoch, and without cheap cluster.

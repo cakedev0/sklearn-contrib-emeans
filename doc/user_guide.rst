@@ -146,9 +146,9 @@ probes its nearest cell, and the cells that are at most 1.2 times as far from
 it, up to 16 cells. The pass that computes `labels_` does the same.
 
 The mini-batches are also smaller than with `"exact"` on large data: at most 4
-samples per cluster, or 50,000 samples if that is more, when the scaling law
-gives more. Updating the cells before each mini-batch takes a time that grows
-with the number of clusters and not with the mini-batch: with smaller
+samples per cluster, or 100,000 samples if that is more, when the scaling law
+gives more. Part of the time of a mini-batch doesn't depend on its size and
+grows with the number of clusters, the update of the cells first: with smaller
 mini-batches the fit spends its time there, and with the larger ones of the
 scaling law the centers are updated too rarely (60 times in 5 epochs for 100M
 samples and 100,000 clusters).

@@ -146,7 +146,7 @@ probes its nearest cell, and the cells that are at most 1.2 times as far from
 it, up to 16 cells. The pass that computes `labels_` does the same.
 
 The mini-batches are also smaller than with `"exact"` on large data: at most 4
-samples per cluster, or 100,000 samples if that is more, when the scaling law
+samples per cluster, or 200,000 samples if that is more, when the scaling law
 gives more. Part of the time of a mini-batch doesn't depend on its size and
 grows with the number of clusters, the update of the cells first: with smaller
 mini-batches the fit spends its time there, and with the larger ones of the
@@ -177,12 +177,12 @@ one socket of a Xeon 6787P server (MKL, 86 threads, one per core):
    * - 20M
      - 20,000
      - 176 s
-     - 13.3 s
-     - +0.01%
+     - 11.9 s
+     - +0.02%
    * - 100M
      - 10,000
      - 385 s
-     - 58 s
+     - 53 s
      - -0.06%
    * - 100M
      - 1,000,000
@@ -202,7 +202,7 @@ one socket of a Xeon 6787P server (MKL, 86 threads, one per core):
 
 The last column is the inertia of `labels_` relative to the one of `"exact"`.
 In the first row, both fits have the same mini-batches. In the next three,
-the mini-batches of `"two-level"` are 2.6 to 42 times smaller, which makes up
+the mini-batches of `"two-level"` are 2.6 to 21 times smaller, which makes up
 for the samples that don't get their closest center.
 
 At the rate of the exact fits of this table, the last one would take more than

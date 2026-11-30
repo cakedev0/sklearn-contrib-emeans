@@ -914,12 +914,12 @@ def test_scaling_laws():
 
 
 def test_two_level_batch_size():
-    # At most 4 rows per cluster, or 100,000 rows if that is more.
+    # At most 4 rows per cluster, or 200,000 rows if that is more.
     law = _resolve_batch_size(100_000_000, 100_000, 96, 5)
     assert law == 8_388_608
     assert _resolve_batch_size(100_000_000, 100_000, 96, 5, two_level=True) == 400_000
     assert _resolve_batch_size(5_000_000, 5_000, 96, 5) == 262_144
-    assert _resolve_batch_size(5_000_000, 5_000, 96, 5, two_level=True) == 100_000
+    assert _resolve_batch_size(5_000_000, 5_000, 96, 5, two_level=True) == 200_000
     # The batch of the law is an upper bound.
     assert _resolve_batch_size(100_000, 1024, 96, 5) < 100_000
     assert _resolve_batch_size(100_000, 1024, 96, 5, two_level=True) == (

@@ -307,9 +307,9 @@ def test_emeans_two_level_batch_size(monkeypatch):
     X = np.random.RandomState(0).normal(size=(5000, 20)).astype(np.float32)
     monkeypatch.setattr(_emeans, "_TWO_LEVEL_MIN_BATCH_SIZE", 8)
     exact = EMeans(n_clusters=10, random_state=0).fit(X)
-    assert exact.batch_size_ > 20
+    assert exact.batch_size_ > 40
     two_level = _fit_two_level(X, monkeypatch, n_clusters=10, random_state=0)
-    assert two_level.batch_size_ == 20
+    assert two_level.batch_size_ == 40
 
     # Below _TWO_LEVEL_MIN_CLUSTERS, the assignment and the batch size are the
     # ones of "exact".

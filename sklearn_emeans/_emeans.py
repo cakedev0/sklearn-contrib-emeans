@@ -93,7 +93,7 @@ _BATCH_LAWS = {
 # number of clusters: with smaller batches, the steps of an epoch take longer
 # than its rows and the inertia is not lower.
 _TWO_LEVEL_MIN_BATCH_SIZE = 50_000
-_TWO_LEVEL_BATCH_ROWS_PER_CLUSTER = 2
+_TWO_LEVEL_BATCH_ROWS_PER_CLUSTER = 4
 
 # Step law: step_size = c * n_clusters**a_k * batch_size**a_b * n_samples**a_n
 # * n_epochs**a_t, stored as (c, a_k, a_b, a_n, a_t).
@@ -666,7 +666,7 @@ class EMeans(
         Size of the mini-batches, given by the scaling law of the authors. It
         grows almost linearly with the number of samples and is smaller when
         `n_features <= 16`. With `assignment='two-level'`, it is also at most
-        2 samples per cluster, or 50,000 samples if that is more.
+        4 samples per cluster, or 50,000 samples if that is more.
 
     n_features_in_ : int
         Number of features seen during :term:`fit`.
@@ -707,7 +707,7 @@ class EMeans(
     `labels_` and `inertia_` come from a last pass with the same assignment:
     `predict` and `score` give the exact ones, in
     `O(n_samples * n_clusters)`. The mini-batches are smaller than the ones
-    of the scaling law when it gives more than 2 samples per cluster and more
+    of the scaling law when it gives more than 4 samples per cluster and more
     than 50,000 samples. See :ref:`many_clusters` for what else to know before
     using it.
 

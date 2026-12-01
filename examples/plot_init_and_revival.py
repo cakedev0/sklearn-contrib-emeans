@@ -221,13 +221,13 @@ for name in variants:
     )
 
 # %%
-# On this data, the default ends within 4% of the reference, below
-# :class:`~sklearn.cluster.KMeans` with 10 k-means++ initializations (6% above
-# on average), where the fits without revival end 2 to 4 times above from
-# random initial centers and 5 to 22% above from k-means||.
+# On this data, the default ends 1 to 6% above the reference, 2.6% on average.
+# :class:`~sklearn.cluster.KMeans` with 10 k-means++ initializations ends 5.8%
+# above on average. The fits without revival end 2 to 4 times above from
+# random initial centers, and 5 to 22% above from k-means||.
 #
 # With the revival, `init="k-means||"` changes little at the end of the fit:
-# these fits also end within 4% of the reference. It costs about as much as 2
+# these fits also end within 5% of the reference. It costs about as much as 2
 # to 3 epochs, so here the default initialization is the better choice.
 #
 # `revival="cost-based"` is experimental. See the documentation of `revival`

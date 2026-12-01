@@ -491,28 +491,71 @@ def revive_dead_clusters(xp, centers, weight_ema, random_state, threshold):
     return centers, weight_ema
 
 
+def _nearest_center_squared_distances(xp, centers, indices):
+    """Squared distance of the centers `indices` to their nearest other center.
+
+    `indices` is a NumPy array, and so is the result (inf with one center).
+    """
+    if len(indices) == 0:
+        return np.empty(0)
+    indices_xp = index_array(xp, indices, device(centers))
+    scores = _scores(
+        xp,
+        xp.take(centers, indices_xp, axis=0),
+        centers,
+        _half_squared_norms(xp, centers),
+    )
+    # ||a - b||^2 = ||a||^2 - 2 (<a, b> - ||b||^2 / 2).
+    squared_norms = xp.sum(centers * centers, axis=1)
+    distances = xp.take(squared_norms, indices_xp, axis=0)[:, None] - 2.0 * scores
+    distances = to_numpy(xp, distances).astype(np.float64)
+    distances[np.arange(len(indices)), indices] = np.inf
+    return np.maximum(distances.min(axis=1, initial=np.inf), 0)
+
+
 def revive_cheap_clusters(
-    xp, centers, weight_ema, removal_stats, epoch_sums, epoch_counts
+    xp,
+    centers,
+    weight_ema,
+    removal_stats,
+    epoch_sums,
+    epoch_counts,
+    unseen_rows=None,
 ):
     """Move the clusters that are cheap to remove to split the longest ones.
 
     Same as `_emeans._revive_cheap_clusters`, which this function runs on the
     host: only the removal costs, the EMA weights, the norms of the axis sums
-    and the statistics of the clusters to split are copied there.
+    and the statistics of the clusters to split are copied there. The
+    distances of the clusters without row to their nearest center are
+    computed on the device.
     """
-    from sklearn_emeans._emeans import _cost_based_revival_indices, _split_donors
+    from sklearn_emeans._emeans import (
+        _cost_based_revival_indices,
+        _removal_cost_bounds,
+        _split_donors,
+        _unseen_clusters,
+    )
 
     removal_cost, axis_sums, axes = removal_stats
-    indices = _cost_based_revival_indices(
-        *(
-            to_numpy(xp, array).astype(np.float64)
-            for array in (
-                removal_cost,
-                weight_ema,
-                xp.sqrt(xp.sum(axis_sums * axis_sums, axis=1)),
-            )
+    host_stats = [
+        to_numpy(xp, array).astype(np.float64)
+        for array in (
+            removal_cost,
+            weight_ema,
+            xp.sqrt(xp.sum(axis_sums * axis_sums, axis=1)),
         )
-    )
+    ]
+    bounds = None
+    if unseen_rows is not None:
+        unseen = _unseen_clusters(*host_stats[:2])
+        bounds = _removal_cost_bounds(
+            *host_stats[:2],
+            unseen,
+            _nearest_center_squared_distances(xp, centers, unseen),
+            unseen_rows,
+        )
+    indices = _cost_based_revival_indices(*host_stats, bounds)
     if indices is None:
         return centers, weight_ema, removal_stats, epoch_sums, epoch_counts
     n_revived = len(indices[0])

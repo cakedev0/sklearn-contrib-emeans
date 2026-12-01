@@ -93,7 +93,7 @@ sums over the batch rows in the dtype of the input. The revival itself is
 `_revive_cheap_clusters` in `_emeans.py`, which `_array_api.py` runs on the
 host for the clusters to split (`_split_donors`). It follows `NumpyEmeans` with `capture_assignments=False`
 (the reassignment of the rows of the last epoch, `closing_handover`, is not
-implemented), with three differences. At a split, the axis sums of the two
+implemented), with four differences. At a split, the axis sums of the two
 halves are scaled by `_HALF_NORMAL_VARIANCE`. And there is no revival after
 the last step of the fit, where the reference has one when the number of
 steps is a multiple of 5: the two halves of a split would get no row and keep
@@ -101,7 +101,15 @@ the positions of the split. And a cheap cluster only moves when the split
 of its donor gains at least its removal cost (`_SPLIT_GAIN` times the norm
 of the axis sums of the donor, in `_cost_based_revival_indices`): without
 this check, the small clusters far from the others keep being removed.
-Without these three differences it gives the same centers.
+And the clusters that are cheap are found from an upper bound of their
+removal cost (`_removal_cost_bounds`): the mean gap per row of the cluster
+(removal cost / EMA weight) times its weight or, if it is larger, the rows
+it could get without its EMAs showing it (`_unseen_rows`). For a cluster
+that never got a row, the gap is the squared distance to the nearest other
+center, computed on the device by `_array_api.py`. A cluster that gets a
+row every few batches has EMAs close to zero most of the time, and was
+removed although its rows are far from the other centers. Without these
+four differences it gives the same centers.
 
 After the last epoch, the final centers are the means of the samples assigned
 during that epoch (`epoch_sums / epoch_counts`), not the EMA centers, and

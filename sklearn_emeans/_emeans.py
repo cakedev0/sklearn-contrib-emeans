@@ -70,6 +70,10 @@ _HALF_NORMAL_VARIANCE = 1 - 2 / math.pi
 # inertia by this fraction of its variance along the axis.
 _SPLIT_GAIN = 2 / math.pi
 
+# revival="cost-based": number of rows that a cluster could get over the memory
+# of its statistics without them showing it.
+_UNSEEN_ROWS = 1
+
 # Relative perturbation of the two halves of a split donor center.
 _SPLIT_EPSILON = 1e-4
 
@@ -397,6 +401,7 @@ def _revive_cheap_clusters(
     epoch_sums=None,
     epoch_counts=None,
     cell_of_center=None,
+    unseen_rows=None,
 ):
     """Move the clusters that are cheap to remove to split the longest ones.
 
@@ -405,7 +410,10 @@ def _revive_cheap_clusters(
     `_removal_update` in `_kernels.pyx`.
 
     A cluster is cheap when its removal cost is null, or below
-    `_REMOVAL_COST_THRESHOLD` times the median one. The cheap clusters, the
+    `_REMOVAL_COST_THRESHOLD` times the median one. With `unseen_rows` (see
+    `_unseen_rows`), this test is on an upper bound of the removal costs,
+    which counts the rows that a cluster could get without its statistics
+    showing it: see `_removal_cost_bounds`. The cheap clusters, the
     cheapest first, each take half of a donor: the other clusters, the one
     with the largest norm of the axis sums first. A cheap cluster only moves
     when the split of its donor is estimated to lower the inertia by at least
@@ -424,8 +432,18 @@ def _revive_cheap_clusters(
 
     Returns the number of revived clusters.
     """
+    bounds = None
+    if unseen_rows is not None:
+        unseen = _unseen_clusters(removal_cost, weight_ema)
+        bounds = _removal_cost_bounds(
+            removal_cost,
+            weight_ema,
+            unseen,
+            _nearest_center_squared_distances(centers, unseen),
+            unseen_rows,
+        )
     indices = _cost_based_revival_indices(
-        removal_cost, weight_ema, np.linalg.norm(axis_sums, axis=1)
+        removal_cost, weight_ema, np.linalg.norm(axis_sums, axis=1), bounds
     )
     if indices is None:
         return 0
@@ -481,6 +499,20 @@ def _split_donors(
     axes[cheap_indices] = axes[donor_indices]
 
 
+def _with_revival_steps(revive, first_step, revival_period, unseen_rows):
+    """`revive` without argument, called with the unseen rows of its steps.
+
+    The first call is after `first_step` steps of the fit, the next ones every
+    `revival_period` steps. `unseen_rows(n_steps_done)` is `_unseen_rows`.
+    """
+    n_steps_done = itertools.count(first_step, revival_period)
+
+    def wrapper():
+        return revive(unseen_rows=unseen_rows(next(n_steps_done)))
+
+    return wrapper
+
+
 def _without_call(function, skipped):
     """`function` with no argument, whose call number `skipped` does nothing.
 
@@ -495,16 +527,100 @@ def _without_call(function, skipped):
     return wrapper
 
 
-def _cost_based_revival_indices(removal_cost, weight_ema, axis_norms):
+def _nearest_center_squared_distances(centers, indices):
+    """Squared distance of the centers `indices` to their nearest other center.
+
+    inf with a single center.
+    """
+    if len(indices) == 0:
+        return np.empty(0)
+    centers = centers.astype(np.float64)
+    squared_norms = np.einsum("ij,ij->i", centers, centers)
+    distances = (
+        squared_norms[indices, None]
+        - 2 * centers[indices] @ centers.T
+        + squared_norms[None, :]
+    )
+    distances[np.arange(len(indices)), indices] = np.inf
+    return np.maximum(distances.min(axis=1, initial=np.inf), 0)
+
+
+def _unseen_clusters(removal_cost, weight_ema):
+    """Indices of the clusters whose statistics give no gap per row.
+
+    They never got a row, or only rows as close to another center (a
+    duplicated center).
+    """
+    return np.flatnonzero((removal_cost <= 0) | (weight_ema <= 0))
+
+
+def _unseen_rows(n_steps_done, initial_step_size, n_steps, n_epoch_steps):
+    """Rows per batch that a cluster could get without its statistics showing it.
+
+    The removal cost and the weight of a cluster are EMAs over the batches,
+    with the step size of the centers: they remember about
+    `(2 - step_size) / step_size` batches. A cluster could get `_UNSEEN_ROWS`
+    rows over this number of batches with a weight close to zero.
+
+    Returns this number of rows per batch, then the one of the clusters that
+    got no row since the start of the fit: `_UNSEEN_ROWS` over the
+    `n_steps_done` batches so far, and none after a pass over the data
+    (`n_epoch_steps` batches).
+    """
+    step_size = _scheduled_step_size(initial_step_size, n_steps_done - 1, n_steps)
+    memory = min(n_steps_done, (2 - step_size) / step_size)
+    without_row = _UNSEEN_ROWS / n_steps_done if n_steps_done < n_epoch_steps else 0.0
+    return _UNSEEN_ROWS / memory, without_row
+
+
+def _removal_cost_bounds(removal_cost, weight_ema, unseen, unseen_gaps, unseen_rows):
+    """Upper bounds of the removal costs, for clusters that get few rows.
+
+    A cluster that gets less than a row over the memory of its statistics has
+    a removal cost close to zero most of the time, although its rows can be
+    far from all the other centers. The ratio of its removal cost to its
+    weight, its mean gap per row, does not have this problem. The bound is
+    this gap times the weight of the cluster, or the rows it could get
+    without its weight showing it if there are more: see `_unseen_rows`.
+
+    The `unseen` clusters have no gap per row. `unseen_gaps` stands for it:
+    the squared distance of their center to the nearest other center, the gap
+    of a row at their center.
+    """
+    rows_floor, rows_without_row = unseen_rows
+    seen = np.ones(len(removal_cost), dtype=bool)
+    seen[unseen] = False
+    gaps = np.empty(len(removal_cost))
+    gaps[seen] = removal_cost[seen] / weight_ema[seen]
+    gaps[unseen] = unseen_gaps
+    rows = np.maximum(weight_ema, rows_floor)
+    rows[unseen] = rows_without_row
+    with np.errstate(invalid="ignore"):
+        bounds = gaps * rows
+    # inf * 0: a single cluster, which has no other center.
+    bounds[np.isnan(bounds)] = np.inf
+    return bounds
+
+
+def _cost_based_revival_indices(removal_cost, weight_ema, axis_norms, bounds=None):
     """Indices of the cheap clusters to move and of their donors, or None.
 
-    `axis_norms` are the norms of the axis sums of the clusters.
+    `axis_norms` are the norms of the axis sums of the clusters. `bounds` are
+    the upper bounds of the removal costs that say which clusters are cheap,
+    the removal costs themselves if None.
     """
-    cheap = (removal_cost <= 0) | (
-        removal_cost < _REMOVAL_COST_THRESHOLD * np.median(removal_cost)
-    )
+    if bounds is None:
+        bounds = removal_cost
+        median = np.median(removal_cost)
+    else:
+        # Not the clusters without row, whose bounds decrease with the
+        # number of steps: many of them would make all the others cheap.
+        with_rows = removal_cost > 0
+        median = np.median(bounds[with_rows]) if with_rows.any() else 0.0
+    cheap = (bounds <= 0) | (bounds < _REMOVAL_COST_THRESHOLD * median)
     cheap_indices = np.flatnonzero(cheap)
-    donor_indices = np.flatnonzero(~cheap & (weight_ema > 0))
+    # A donor has rows to share: not a cluster that never got one.
+    donor_indices = np.flatnonzero(~cheap & (weight_ema > 0) & (removal_cost > 0))
     n_revived = min(len(cheap_indices), len(donor_indices))
     cheap_indices = cheap_indices[
         np.argsort(removal_cost[cheap_indices], kind="stable")
@@ -514,8 +630,7 @@ def _cost_based_revival_indices(removal_cost, weight_ema, axis_norms):
     ][:n_revived]
     # The two halves of a donor are at -/+ s of its center along its axis,
     # which lowers the inertia of its rows by s^2 each: `_SPLIT_GAIN` times
-    # the norm of its axis sums, in the unit of the removal costs. The costs
-    # increase and the gains decrease along the pairs.
+    # the norm of its axis sums, in the unit of the removal costs.
     worth_it = _SPLIT_GAIN * axis_norms[donor_indices] >= removal_cost[cheap_indices]
     if not worth_it.any():
         return None
@@ -588,18 +703,23 @@ class EMeans(
         direction in which each cluster is the longest: the clusters that are
         split are the longest ones, and they are split along this direction.
         A cheap cluster is only moved when the split it is moved to is
-        estimated to lower the inertia by at least its removal cost.
+        estimated to lower the inertia by at least its removal cost. A
+        cluster that gets a sample every few mini-batches only is not cheap
+        when its samples are far from the other centers, although its
+        removal cost is close to zero between two of its samples.
         A cluster split during the last epoch ends at the mean of the samples
         it got after its last split. This revival also applies when
         `n_features <= 2`. It is the default one of the reference
         implementation since `pull request 5915 of faiss
-        <https://github.com/facebookresearch/faiss/pull/5915>`_, with four
+        <https://github.com/facebookresearch/faiss/pull/5915>`_, with five
         differences: the samples of the last epoch are not reassigned, there
         is no revival after the last step, the two halves of a split
         cluster are not as long as the cluster was, so that they are not
-        split again right away, and a cheap cluster stays in place when
-        removing it costs more than the split gains: the reference then
-        removes the small clusters that are far from the others. With
+        split again right away, a cheap cluster stays in place when
+        removing it costs more than the split gains, and the clusters that
+        get few samples per mini-batch are not cheap from their removal cost
+        alone: the reference removes the small clusters that are far from
+        the others. With
         `assignment='two-level'`,
         the second nearest center of a sample is the one of the centers it is
         compared to. For a sample that is compared to a single center, the
@@ -990,6 +1110,12 @@ class EMeans(
         )
         cost_based = isinstance(self.revival, str) and revival_period > 0
         if cost_based:
+            unseen_rows = partial(
+                _unseen_rows,
+                initial_step_size=initial_step_size,
+                n_steps=n_steps,
+                n_epoch_steps=math.ceil(n_samples / batch_size),
+            )
             # The statistics that the steps keep for the revival: see
             # `_removal_update` in `_kernels.pyx`. The axes start from random
             # directions.
@@ -1028,6 +1154,12 @@ class EMeans(
                         epoch_sums if is_last_epoch else None,
                         epoch_counts if is_last_epoch else None,
                         cell_of_center,
+                    )
+                    revive = _with_revival_steps(
+                        revive,
+                        (step // revival_period + 1) * revival_period,
+                        revival_period,
+                        unseen_rows,
                     )
                     if is_last_epoch and n_steps % revival_period == 0:
                         # No revival after the last step: the two halves of
@@ -1162,6 +1294,12 @@ class EMeans(
         epoch_sums = epoch_counts = None
         removal_stats = None
         if isinstance(self.revival, str) and revival_period > 0:
+            unseen_rows = partial(
+                _unseen_rows,
+                initial_step_size=initial_step_size,
+                n_steps=n_steps,
+                n_epoch_steps=math.ceil(n_samples / batch_size),
+            )
             # Same statistics and same random axes as in `fit`.
             axes = random_state.standard_normal((n_clusters, n_features))
             axes /= np.linalg.norm(axes, axis=1, keepdims=True)
@@ -1177,9 +1315,12 @@ class EMeans(
             )
 
             def revive(*arrays):
-                if next(n_revive_calls) == last_step_call:
+                n_calls = next(n_revive_calls)
+                if n_calls == last_step_call:
                     return arrays
-                return _array_api.revive_cheap_clusters(xp, *arrays)
+                return _array_api.revive_cheap_clusters(
+                    xp, *arrays, unseen_rows(n_calls * revival_period)
+                )
 
         else:
             revive = partial(
